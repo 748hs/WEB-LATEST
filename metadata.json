@@ -1,0 +1,8 @@
+{
+  "name": "Maranatha Academy Driving Theory",
+  "description": "Botswana learner's licence driving theory practice tests, automated exam marking, and analytics portal for Maranatha Academy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

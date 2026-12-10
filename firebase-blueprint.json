@@ -1,0 +1,341 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Student or administrator account profile and learning preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "targetLicenceClass": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "admin"],
+          "maxLength": 20
+        },
+        "blocked": {
+          "type": "boolean"
+        },
+        "notificationsEnabled": {
+          "type": "boolean"
+        },
+        "studyReminders": {
+          "type": "boolean"
+        },
+        "showExplanations": {
+          "type": "boolean"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"],
+          "maxLength": 10
+        },
+        "isOnline": {
+          "type": "boolean"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "blocked", "createdAt", "updatedAt"]
+    },
+    "Exam": {
+      "title": "Exam",
+      "description": "Botswana driving theory practice test or mock examination with questions and marking keys.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "passMarkPercent": {
+          "type": "number"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "questions": {
+          "type": "array",
+          "description": "Ordered list of exam questions (max 50 per exam)."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["title", "description", "category", "durationMinutes", "passMarkPercent", "published", "questions", "createdBy", "createdAt", "updatedAt"]
+    },
+    "MarkingKeyAudit": {
+      "title": "MarkingKeyAudit",
+      "description": "Immutable audit log entry tracking post-publish edits to a question's marking key.",
+      "type": "object",
+      "properties": {
+        "examId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionNumber": {
+          "type": "number"
+        },
+        "editedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "editedByEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "previousCorrectAnswer": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "newCorrectAnswer": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "previousMarkingRubric": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "newMarkingRubric": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "previousExpectedResponse": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "newExpectedResponse": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "editedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["examId", "questionId", "questionNumber", "editedByUid", "editedByEmail", "previousCorrectAnswer", "newCorrectAnswer", "previousMarkingRubric", "newMarkingRubric", "previousExpectedResponse", "newExpectedResponse", "editedAt"]
+    },
+    "ExamAttempt": {
+      "title": "ExamAttempt",
+      "description": "Completed student exam attempt graded against the active marking keys at submission time.",
+      "type": "object",
+      "properties": {
+        "examId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "examTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "examCategory": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "studentEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "answers": {
+          "type": "object"
+        },
+        "questionResults": {
+          "type": "array"
+        },
+        "score": {
+          "type": "number"
+        },
+        "totalMarks": {
+          "type": "number"
+        },
+        "percentage": {
+          "type": "number"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "timeSpentSeconds": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["examId", "examTitle", "studentUid", "studentName", "studentEmail", "answers", "questionResults", "score", "totalMarks", "percentage", "passed", "timeSpentSeconds", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Academy announcement or Botswana road traffic study notice.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["title", "message", "category", "published", "createdBy", "createdAt"]
+    },
+    "ExamDiagram": {
+      "title": "ExamDiagram",
+      "description": "Compressed road sign or traffic diagram image stored permanently in Cloud Firestore for cross-device exam sync.",
+      "type": "object",
+      "properties": {
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "filename": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["dataUrl", "filename", "mimeType", "createdBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles and student settings."
+    },
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Exam" },
+      "description": "Driving theory practice tests and examinations."
+    },
+    "/exams/{examId}/markingKeyHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/MarkingKeyAudit" },
+      "description": "Version history and audit log of post-publish marking key changes."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ExamAttempt" },
+      "description": "Student exam submissions and marked results."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Academy study notices and announcements."
+    },
+    "/diagrams/{diagramId}": {
+      "schema": { "$ref": "#/entities/ExamDiagram" },
+      "description": "Permanent cloud-stored question diagrams and road sign images."
+    }
+  }
+}
