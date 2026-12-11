@@ -23,6 +23,13 @@ interface ManualExamBuilderModalProps {
   mode: "create" | "edit";
   exam?: Exam | null;
   initialQuestions?: ExamQuestion[];
+  initialQuestionCount?: number;
+  initialMeta?: {
+    title?: string;
+    category?: string;
+    description?: string;
+    durationMinutes?: number;
+  };
   isPhoneMode: boolean;
   serverToken?: string | null;
   onSave: (payload: {
@@ -93,25 +100,42 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
   mode,
   exam,
   initialQuestions,
+  initialQuestionCount,
+  initialMeta,
   isPhoneMode,
   serverToken,
   onSave,
   onClose,
 }) => {
-  const [title, setTitle] = useState(exam?.title || "");
-  const [description, setDescription] = useState(exam?.description || "");
-  const [category, setCategory] = useState(exam?.category || "Road Signs");
-  const [durationMinutes, setDurationMinutes] = useState(exam?.durationMinutes || 30);
+  const [title, setTitle] = useState(exam?.title || initialMeta?.title || "");
+  const [description, setDescription] = useState(
+    exam?.description || initialMeta?.description || ""
+  );
+  const [category, setCategory] = useState(
+    exam?.category || initialMeta?.category || "Road Signs"
+  );
+  const [durationMinutes, setDurationMinutes] = useState(
+    exam?.durationMinutes || initialMeta?.durationMinutes || 30
+  );
   const [passMarkPercent, setPassMarkPercent] = useState(exam?.passMarkPercent || 75);
   const [published, setPublished] = useState(exam?.published ?? true);
 
   const [questions, setQuestions] = useState<ExamQuestion[]>(() => {
-    const source = exam?.questions?.length
-      ? exam.questions
-      : initialQuestions?.length
-      ? initialQuestions
-      : [makeBlankQuestion(1)];
-    return source.slice(0, MAX_MANUAL_QUESTIONS).map((q, idx) => normalizeQuestionForBuilder(q, idx));
+    if (exam?.questions?.length) {
+      return exam.questions
+        .slice(0, MAX_MANUAL_QUESTIONS)
+        .map((q, idx) => normalizeQuestionForBuilder(q, idx));
+    }
+    if (initialQuestions?.length) {
+      return initialQuestions
+        .slice(0, MAX_MANUAL_QUESTIONS)
+        .map((q, idx) => normalizeQuestionForBuilder(q, idx));
+    }
+    const count = Math.max(
+      1,
+      Math.min(MAX_MANUAL_QUESTIONS, initialQuestionCount || 1)
+    );
+    return Array.from({ length: count }, (_, idx) => makeBlankQuestion(idx + 1));
   });
 
   const [activeIndex, setActiveIndex] = useState(0);
@@ -122,18 +146,43 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
         1,
         Math.min(
           MAX_MANUAL_QUESTIONS,
-          exam?.questions?.length || initialQuestions?.length || 1
+          exam?.questions?.length ||
+            initialQuestions?.length ||
+            initialQuestionCount ||
+            1
         )
       )
     )
   );
   const [pendingTrimCount, setPendingTrimCount] = useState<number | null>(null);
-  const [uploadingForId, setUploadingForId] = useState<string | null>(null);
+  const [uploadingFiles, setUploadingFiles] = useState<Record<string, string>>({});
+  const [localPreviews, setLocalPreviews] = useState<
+    Record<string, { url: string; filename: string }>
+  >({});
+  const [uploadErrors, setUploadErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [pendingScrollIdx, setPendingScrollIdx] = useState<number | null>(null);
   const cardRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const pendingUploadsRef = useRef<
+    Map<string, Promise<{ url: string; filename: string } | null>>
+  >(new Map());
+  const localPreviewsRef = useRef<Record<string, { url: string; filename: string }>>({});
+
+  useEffect(() => {
+    localPreviewsRef.current = localPreviews;
+  }, [localPreviews]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(localPreviewsRef.current).forEach((p) => {
+        if (p.url.startsWith("blob:")) {
+          URL.revokeObjectURL(p.url);
+        }
+      });
+    };
+  }, []);
 
   useEffect(() => {
     if (pendingScrollIdx === null || viewMode !== "scroll") return;
@@ -161,13 +210,17 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
       } else if ((q.expectedResponse || q.correctAnswer || "").trim()) {
         withKey += 1;
       }
-      if (q.diagramUrl) withDiagram += 1;
+      if (q.diagramUrl || localPreviews[q.id]?.url) withDiagram += 1;
     }
     return { withText, withKey, withDiagram };
-  }, [questions]);
+  }, [questions, localPreviews]);
 
   const updateQuestionAt = (index: number, updater: (prev: ExamQuestion) => ExamQuestion) => {
     setQuestions((prev) => prev.map((q, i) => (i === index ? updater(q) : q)));
+  };
+
+  const updateQuestionById = (qId: string, updater: (prev: ExamQuestion) => ExamQuestion) => {
+    setQuestions((prev) => prev.map((q) => (q.id === qId ? updater(q) : q)));
   };
 
   const handleOptionChange = (qIndex: number, optIndex: number, nextValue: string) => {
@@ -222,28 +275,126 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
     });
   };
 
+  const formatDiagramUploadError = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || "Failed to upload file from PC.");
+    if (raw.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(raw) as { error?: string; path?: string };
+        if (parsed.error) {
+          return parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
+        }
+      } catch {
+        // fallback to raw message
+      }
+    }
+    return raw;
+  };
+
   const handleDiagramUpload = async (qIndex: number, file: File) => {
     const targetQ = questions[qIndex];
     if (!targetQ) return;
+    const qId = targetQ.id;
+
     setError(null);
-    setUploadingForId(targetQ.id);
-    try {
-      const uploaded = serverToken
-        ? await uploadDiagramFile(file, serverToken)
-        : await uploadDiagramToFirestore(file);
-      updateQuestionAt(qIndex, (q) => ({
-        ...q,
-        diagramUrl: uploaded.url,
-        diagramName: uploaded.filename,
-      }));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to upload diagram from PC.");
-    } finally {
-      setUploadingForId(null);
-    }
+    setUploadErrors((prev) => {
+      if (!prev[qId]) return prev;
+      const next = { ...prev };
+      delete next[qId];
+      return next;
+    });
+
+    // Display the attached diagram immediately in the question card without making admin wait
+    const instantBlobUrl = URL.createObjectURL(file);
+    setLocalPreviews((prev) => {
+      const existing = prev[qId];
+      if (existing && existing.url.startsWith("blob:")) {
+        URL.revokeObjectURL(existing.url);
+      }
+      return {
+        ...prev,
+        [qId]: { url: instantBlobUrl, filename: file.name },
+      };
+    });
+
+    setUploadingFiles((prev) => ({
+      ...prev,
+      [qId]: file.name,
+    }));
+
+    const uploadTask = (async (): Promise<{ url: string; filename: string } | null> => {
+      try {
+        const uploaded = serverToken
+          ? await uploadDiagramFile(file, serverToken)
+          : await uploadDiagramToFirestore(file);
+        updateQuestionById(qId, (q) => ({
+          ...q,
+          diagramUrl: uploaded.url,
+          diagramName: uploaded.filename,
+        }));
+        setLocalPreviews((prev) => {
+          const current = prev[qId];
+          if (current && current.url === instantBlobUrl) {
+            URL.revokeObjectURL(instantBlobUrl);
+            const next = { ...prev };
+            delete next[qId];
+            return next;
+          }
+          return prev;
+        });
+        return uploaded;
+      } catch (err) {
+        const message = formatDiagramUploadError(err);
+        setUploadErrors((prev) => ({
+          ...prev,
+          [qId]: message,
+        }));
+        setLocalPreviews((prev) => {
+          const current = prev[qId];
+          if (current && current.url === instantBlobUrl) {
+            URL.revokeObjectURL(instantBlobUrl);
+            const next = { ...prev };
+            delete next[qId];
+            return next;
+          }
+          return prev;
+        });
+        return null;
+      } finally {
+        pendingUploadsRef.current.delete(qId);
+        setUploadingFiles((prev) => {
+          if (!(qId in prev)) return prev;
+          const next = { ...prev };
+          delete next[qId];
+          return next;
+        });
+      }
+    })();
+
+    pendingUploadsRef.current.set(qId, uploadTask);
+    await uploadTask;
   };
 
   const handleRemoveDiagram = (qIndex: number) => {
+    const targetQ = questions[qIndex];
+    if (targetQ) {
+      const qId = targetQ.id;
+      setUploadErrors((prev) => {
+        if (!prev[qId]) return prev;
+        const next = { ...prev };
+        delete next[qId];
+        return next;
+      });
+      setLocalPreviews((prev) => {
+        const existing = prev[qId];
+        if (!existing) return prev;
+        if (existing.url.startsWith("blob:")) {
+          URL.revokeObjectURL(existing.url);
+        }
+        const next = { ...prev };
+        delete next[qId];
+        return next;
+      });
+    }
     updateQuestionAt(qIndex, (q) => {
       const { diagramUrl: _u, diagramName: _n, ...rest } = q;
       return rest;
@@ -254,6 +405,7 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
     Boolean(
       q.text.trim() ||
         q.diagramUrl ||
+        localPreviews[q.id] ||
         q.options.some((o) => o.trim().length > 0) ||
         q.explanation?.trim()
     );
@@ -338,6 +490,27 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
       return;
     }
 
+    setSaving(true);
+    const resolvedUploads = new Map<string, { url: string; filename: string }>();
+    if (pendingUploadsRef.current.size > 0) {
+      const entries = Array.from(pendingUploadsRef.current.entries());
+      const settled = await Promise.all(
+        entries.map(async ([qId, promise]) => ({ qId, result: await promise }))
+      );
+      for (const item of settled) {
+        if (item.result) {
+          resolvedUploads.set(item.qId, item.result);
+        }
+      }
+    }
+
+    const syncedQuestions = questions.map((q) => {
+      const uploaded = resolvedUploads.get(q.id);
+      return uploaded
+        ? { ...q, diagramUrl: uploaded.url, diagramName: uploaded.filename }
+        : q;
+    });
+
     const isQuestionEmpty = (q: ExamQuestion) =>
       !q.text.trim() &&
       !q.diagramUrl &&
@@ -345,25 +518,27 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
       !q.explanation?.trim();
 
     let lastNonEmpty = -1;
-    for (let i = questions.length - 1; i >= 0; i--) {
-      if (!isQuestionEmpty(questions[i])) {
+    for (let i = syncedQuestions.length - 1; i >= 0; i--) {
+      if (!isQuestionEmpty(syncedQuestions[i])) {
         lastNonEmpty = i;
         break;
       }
     }
 
     if (lastNonEmpty === -1) {
+      setSaving(false);
       setError("Please enter at least Question 1 before saving this test.");
       scrollToQuestion(0);
       return;
     }
 
-    const activeSlice = questions.slice(0, lastNonEmpty + 1);
+    const activeSlice = syncedQuestions.slice(0, lastNonEmpty + 1);
     const finalized: ExamQuestion[] = [];
 
     for (let i = 0; i < activeSlice.length; i++) {
       const q = activeSlice[i];
       if (!q.text.trim()) {
+        setSaving(false);
         setError(`Question ${i + 1} is missing question text. Complete or remove Question ${i + 1}.`);
         scrollToQuestion(i);
         return;
@@ -373,12 +548,14 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
         const cleanedOptions = [0, 1, 2, 3].map((idx) => (q.options[idx] || "").trim());
         const nonEmptyOpts = cleanedOptions.filter(Boolean);
         if (nonEmptyOpts.length < 2) {
+          setSaving(false);
           setError(`Question ${i + 1} needs at least 2 options filled (A–D).`);
           scrollToQuestion(i);
           return;
         }
         const selectedIdx = getSelectedOptionIndex(q);
         if (selectedIdx === -1 || !cleanedOptions[selectedIdx]) {
+          setSaving(false);
           setError(
             `Question ${i + 1} needs a Marking Key selected (click A, B, C, or D under Question ${i + 1}).`
           );
@@ -404,6 +581,7 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
       } else {
         const expected = (q.expectedResponse || q.correctAnswer || "").trim();
         if (!expected) {
+          setSaving(false);
           setError(`Question ${i + 1} needs an expected marking key response.`);
           scrollToQuestion(i);
           return;
@@ -421,7 +599,6 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
       }
     }
 
-    setSaving(true);
     try {
       await onSave({
         title: title.trim(),
@@ -693,7 +870,7 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
                   ? getSelectedOptionIndex(q) !== -1
                   : Boolean((q.expectedResponse || q.correctAnswer || "").trim());
               const isComplete = hasText && hasKey;
-              const hasDiagram = Boolean(q.diagramUrl);
+              const hasDiagram = Boolean(q.diagramUrl || localPreviews[q.id]);
 
               return (
                 <button
@@ -824,69 +1001,116 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
                     </div>
 
                     {/* 2. PC Diagram Attachment Space (Under Every Question) */}
-                    <div className="p-3.5 sm:p-4 rounded-xl bg-white dark:bg-[#0d1928] border border-dashed border-slate-300 dark:border-[#2c394a] space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="text-xs font-semibold text-slate-800 dark:text-[#e9f3fb] flex items-center gap-1.5">
-                            <FileImage className="w-4 h-4 text-[#25afd2]" />
-                            Question {qIndex + 1} Diagram Attachment (Optional — From PC)
+                    {(() => {
+                      const preview = localPreviews[q.id];
+                      const activeDiagramSrc = preview?.url || q.diagramUrl;
+                      const activeDiagramName = preview?.filename || q.diagramName;
+                      const isUploadingThis = Boolean(uploadingFiles[q.id]);
+                      return (
+                        <div className="p-3.5 sm:p-4 rounded-xl bg-white dark:bg-[#0d1928] border border-dashed border-slate-300 dark:border-[#2c394a] space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-xs font-semibold text-slate-800 dark:text-[#e9f3fb] flex items-center gap-1.5">
+                                <FileImage className="w-4 h-4 text-[#25afd2]" />
+                                Question {qIndex + 1} Diagram / Lecture Picture (Optional — From PC)
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-[#9cb4cb]">
+                                Upload any image (JPG, PNG, WEBP, GIF, SVG, BMP) or PDF diagram if Question {qIndex + 1} needs one.
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <input
+                                id={inputId}
+                                type="file"
+                                accept="image/*,.pdf,application/pdf"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = "";
+                                  if (file) void handleDiagramUpload(qIndex, file);
+                                }}
+                              />
+                              <label
+                                htmlFor={inputId}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2] cursor-pointer"
+                              >
+                                {isUploadingThis ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#25afd2]" />
+                                ) : (
+                                  <Upload className="w-3.5 h-3.5 text-[#25afd2]" />
+                                )}
+                                {activeDiagramSrc ? "Replace Image / PDF" : "Attach Image or PDF"}
+                              </label>
+
+                              {activeDiagramSrc && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveDiagram(qIndex)}
+                                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-red-500 hover:bg-red-500/10"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <p className="text-[11px] text-slate-500 dark:text-[#9cb4cb]">
-                            Upload a diagram or road sign image if Question {qIndex + 1} needs one.
-                          </p>
-                        </div>
 
-                        <div className="flex items-center gap-2">
-                          <input
-                            id={inputId}
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp,image/gif"
-                            className="hidden"
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = "";
-                              if (file) void handleDiagramUpload(qIndex, file);
-                            }}
-                          />
-                          <label
-                            htmlFor={inputId}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2] cursor-pointer ${
-                              uploadingForId === q.id ? "opacity-60 pointer-events-none" : ""
-                            }`}
-                          >
-                            {uploadingForId === q.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#25afd2]" />
-                            ) : (
-                              <Upload className="w-3.5 h-3.5 text-[#25afd2]" />
-                            )}
-                            {q.diagramUrl ? "Replace Diagram" : "Attach Diagram from PC"}
-                          </label>
+                          {uploadErrors[q.id] && (
+                            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/35 text-xs text-red-700 dark:text-red-300 flex items-start justify-between gap-2">
+                              <div className="flex items-start gap-2">
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <div>
+                                  <div className="font-semibold">Diagram upload failed</div>
+                                  <div className="mt-0.5 break-words">{uploadErrors[q.id]}</div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setUploadErrors((prev) => {
+                                    const next = { ...prev };
+                                    delete next[q.id];
+                                    return next;
+                                  })
+                                }
+                                aria-label="Dismiss upload error"
+                                className="p-0.5 rounded hover:bg-red-500/15 shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
 
-                          {q.diagramUrl && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveDiagram(qIndex)}
-                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-red-500 hover:bg-red-500/10"
-                            >
-                              Remove
-                            </button>
+                          {activeDiagramSrc && (
+                            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#091628] border border-slate-200 dark:border-[#2c394a] flex flex-col items-center gap-2">
+                              <DiagramImage
+                                src={activeDiagramSrc}
+                                filename={activeDiagramName}
+                                alt={`Diagram for Question ${qIndex + 1}`}
+                                className="max-h-56 w-auto max-w-full rounded-lg object-contain"
+                              />
+                              <div className="inline-flex items-center gap-1.5 text-[11px] font-mono">
+                                {isUploadingThis ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#25afd2] shrink-0" />
+                                    <span className="text-[#25afd2]">
+                                      Added immediately — saving {uploadingFiles[q.id] || activeDiagramName} to cloud...
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-[#6de18b] shrink-0" />
+                                    <span className="text-emerald-700 dark:text-[#6de18b]">
+                                      Attached: {activeDiagramName || "Question diagram"}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
                           )}
                         </div>
-                      </div>
-
-                      {q.diagramUrl && (
-                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#091628] border border-slate-200 dark:border-[#2c394a] flex flex-col items-center gap-2">
-                          <DiagramImage
-                            src={q.diagramUrl}
-                            alt={`Diagram for Question ${qIndex + 1}`}
-                            className="max-h-52 w-auto max-w-full rounded-lg object-contain"
-                          />
-                          <div className="text-[11px] font-mono text-slate-500 dark:text-[#9cb4cb]">
-                            Attached: {q.diagramName || "Question diagram"}
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                      );
+                    })()}
 
                     {/* 3. Explicit Options A, B, C, D */}
                     {q.type === "mcq" && (
@@ -1111,7 +1335,7 @@ export const ManualExamBuilderModal: React.FC<ManualExamBuilderModalProps> = ({
                         <span className="text-xs font-semibold text-slate-900 dark:text-[#e9f3fb] truncate">
                           {q.text.trim() || "(Question text not entered yet)"}
                         </span>
-                        {q.diagramUrl && (
+                        {(q.diagramUrl || localPreviews[q.id]?.url) && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-[#132741] text-[#25afd2]">
                             <FileImage className="w-3 h-3" />
                             Diagram

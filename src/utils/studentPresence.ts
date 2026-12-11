@@ -23,12 +23,12 @@ export function formatLastSeenLabel(
   nowMs: number = Date.now()
 ): string {
   if (isStudentOnline(student, nowMs)) {
-    return "Online";
+    return "Active now";
   }
 
   const lastMs = parseIsoMs(student.lastSeenAt) ?? parseIsoMs(student.lastLoginAt);
   if (lastMs === null) {
-    return "Offline · No login recorded yet";
+    return "No login recorded yet";
   }
 
   const diffMs = Math.max(0, nowMs - lastMs);
@@ -42,7 +42,7 @@ export function formatLastSeenLabel(
     return `Last seen ${diffMinutes} ${diffMinutes === 1 ? "minute" : "minutes"} ago`;
   }
 
-  // Compare calendar days in local timezone so "yesterday" aligns accurately with human reading
+  // Compare calendar days in local timezone so "yesterday" and week counts match human reading
   const nowDate = new Date(nowMs);
   const seenDate = new Date(lastMs);
   const startOfToday = new Date(
@@ -66,8 +66,13 @@ export function formatLastSeenLabel(
     return "Last seen yesterday";
   }
 
-  if (calendarDaysDiff < 30) {
+  if (calendarDaysDiff < 7) {
     return `Last seen ${calendarDaysDiff} days ago`;
+  }
+
+  if (calendarDaysDiff < 42) {
+    const weeks = Math.max(1, Math.floor(calendarDaysDiff / 7));
+    return `Last seen ${weeks} ${weeks === 1 ? "week" : "weeks"} ago`;
   }
 
   return `Last seen ${seenDate.toLocaleDateString("en-BW", {
@@ -82,5 +87,29 @@ export function formatLastLoginDetails(
 ): string {
   const loginMs = parseIsoMs(student.lastLoginAt) ?? parseIsoMs(student.lastSeenAt);
   if (loginMs === null) return "Not yet logged in";
-  return new Date(loginMs).toLocaleString();
+  return new Date(loginMs).toLocaleString("en-BW", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function getStudentActivitySummary(
+  student: Pick<UserProfile, "isOnline" | "lastSeenAt" | "lastLoginAt" | "blocked">,
+  nowMs: number = Date.now()
+): {
+  online: boolean;
+  statusText: "Active now" | "Offline";
+  lastSeenLabel: string;
+  lastLoginLabel: string;
+} {
+  const online = isStudentOnline(student, nowMs);
+  return {
+    online,
+    statusText: online ? "Active now" : "Offline",
+    lastSeenLabel: formatLastSeenLabel(student, nowMs),
+    lastLoginLabel: formatLastLoginDetails(student),
+  };
 }

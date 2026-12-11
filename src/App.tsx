@@ -6,10 +6,12 @@ import {
   ensureUserProfile,
   recordUserLoginPresence,
   subscribeAllAttempts,
+  subscribeAllSentReports,
   subscribeAnnouncements,
   subscribeCurrentUser,
   subscribeExams,
   subscribeStudentAttempts,
+  subscribeStudentSentReports,
   updateUserPresence,
   updateUserProfile,
 } from "./services/db";
@@ -20,7 +22,13 @@ import {
   updateServerStudentPresence,
   updateServerStudentProfile,
 } from "./services/portalApi";
-import type { Announcement, Exam, ExamAttempt, UserProfile } from "./types";
+import type {
+  Announcement,
+  Exam,
+  ExamAttempt,
+  SentStudentReport,
+  UserProfile,
+} from "./types";
 import { useDeviceMode } from "./hooks/useDeviceMode";
 import { Header } from "./components/Header";
 import { BrandLogo } from "./components/BrandLogo";
@@ -89,6 +97,8 @@ export function App() {
   const [exams, setExams] = useState<Exam[]>([]);
   const [studentAttempts, setStudentAttempts] = useState<ExamAttempt[]>([]);
   const [allAttempts, setAllAttempts] = useState<ExamAttempt[]>([]);
+  const [studentSentReports, setStudentSentReports] = useState<SentStudentReport[]>([]);
+  const [allSentReports, setAllSentReports] = useState<SentStudentReport[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [serverStudents, setServerStudents] = useState<UserProfile[]>([]);
 
@@ -165,7 +175,7 @@ export function App() {
     ? {
         uid: "admin_server_session",
         email: adminSession.email,
-        displayName: adminSession.email,
+        displayName: "Academy Administrator",
         role: "admin",
         blocked: false,
         createdAt: new Date().toISOString(),
@@ -184,6 +194,7 @@ export function App() {
         setAllAttempts(data.attempts);
         setAnnouncements(data.announcements);
         setServerStudents(data.students);
+        setAllSentReports(Array.isArray(data.sentReports) ? data.sentReports : []);
       } catch (err) {
         console.error(err);
       }
@@ -198,6 +209,7 @@ export function App() {
         setExams(data.exams);
         setStudentAttempts(data.attempts);
         setAnnouncements(data.announcements);
+        setStudentSentReports(Array.isArray(data.sentReports) ? data.sentReports : []);
       } catch (err) {
         if (err instanceof Error && err.message.toLowerCase().includes("suspended")) {
           setStudentSession((prev) =>
@@ -217,12 +229,14 @@ export function App() {
         void refreshServerData();
         const timer = window.setInterval(() => {
           void refreshServerData();
-        }, 15000);
+        }, 5000);
         return () => window.clearInterval(timer);
       }
       setExams([]);
       setStudentAttempts([]);
       setAllAttempts([]);
+      setStudentSentReports([]);
+      setAllSentReports([]);
       setAnnouncements([]);
       setServerStudents([]);
       return;
@@ -235,6 +249,11 @@ export function App() {
       setStudentAttempts,
       console.error
     );
+    const unsubStudentReports = subscribeStudentSentReports(
+      user.uid,
+      setStudentSentReports,
+      console.error
+    );
     const unsubAnnouncements = subscribeAnnouncements(
       isAdminUser,
       setAnnouncements,
@@ -243,22 +262,32 @@ export function App() {
     const unsubAllAttempts = isAdminUser
       ? subscribeAllAttempts(setAllAttempts, console.error)
       : undefined;
+    const unsubAllReports = isAdminUser
+      ? subscribeAllSentReports(setAllSentReports, console.error)
+      : undefined;
 
     return () => {
       unsubExams();
       unsubStudentAttempts();
+      unsubStudentReports();
       unsubAnnouncements();
       if (unsubAllAttempts) unsubAllAttempts();
+      if (unsubAllReports) unsubAllReports();
     };
   }, [authReady, user?.uid, effectiveUser?.role, adminSession?.token, studentSession?.token]);
 
-  // Presence heartbeat & visibility/tab-close tracking for Online/Offline & Last Seen status
+  // Presence heartbeat & visibility/focus/activity/tab-close tracking for automatic Online/Offline status
   useEffect(() => {
     const firebaseUid = user?.uid || null;
     const srvStudentToken = !user ? studentSession?.token || null : null;
     if (!firebaseUid && !srvStudentToken) return;
 
+    let lastPushAt = 0;
+
     const pushPresence = (online: boolean, keepalive = false) => {
+      if (online) {
+        lastPushAt = Date.now();
+      }
       if (firebaseUid) {
         void updateUserPresence(firebaseUid, online).catch(() => {});
       } else if (srvStudentToken) {
@@ -266,8 +295,39 @@ export function App() {
       }
     };
 
+    // Push immediate active presence when session mounts
+    if (document.visibilityState === "visible" && navigator.onLine !== false) {
+      pushPresence(true);
+    }
+
     const handleVisibility = () => {
-      pushPresence(document.visibilityState === "visible");
+      pushPresence(document.visibilityState === "visible" && navigator.onLine !== false);
+    };
+
+    const handleFocus = () => {
+      if (navigator.onLine !== false) {
+        pushPresence(true);
+      }
+    };
+
+    const handleActivity = () => {
+      if (
+        document.visibilityState === "visible" &&
+        navigator.onLine !== false &&
+        Date.now() - lastPushAt >= 15_000
+      ) {
+        pushPresence(true);
+      }
+    };
+
+    const handleOnline = () => {
+      if (document.visibilityState === "visible") {
+        pushPresence(true);
+      }
+    };
+
+    const handleOffline = () => {
+      pushPresence(false, true);
     };
 
     const handlePageHide = () => {
@@ -275,18 +335,30 @@ export function App() {
     };
 
     const heartbeat = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && navigator.onLine !== false) {
         pushPresence(true);
       }
-    }, 60_000);
+    }, 20_000);
 
     document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("pointerdown", handleActivity, { passive: true });
+    window.addEventListener("keydown", handleActivity, { passive: true });
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
     window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("beforeunload", handlePageHide);
 
     return () => {
       window.clearInterval(heartbeat);
       document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("pointerdown", handleActivity);
+      window.removeEventListener("keydown", handleActivity);
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
       window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("beforeunload", handlePageHide);
     };
   }, [user?.uid, studentSession?.token]);
 
@@ -335,6 +407,8 @@ export function App() {
     setExams([]);
     setStudentAttempts([]);
     setAllAttempts([]);
+    setStudentSentReports([]);
+    setAllSentReports([]);
     setAnnouncements([]);
     setServerStudents([]);
     setActiveExam(null);
@@ -487,6 +561,7 @@ export function App() {
               exams={exams}
               attempts={allAttempts}
               announcements={announcements}
+              sentReports={allSentReports}
               isPhoneMode={isPhoneMode}
               hasFirebaseSession={hasFirebaseSession}
               serverToken={!hasFirebaseSession ? adminSession?.token || null : null}
@@ -501,6 +576,7 @@ export function App() {
               exams={exams.filter((e) => e.published)}
               attempts={studentAttempts}
               announcements={announcements.filter((a) => a.published)}
+              sentReports={studentSentReports}
               isDark={isDark}
               isPhoneMode={isPhoneMode}
               serverToken={!user ? studentSession?.token || null : null}
@@ -532,8 +608,10 @@ export function App() {
           onAdminSessionLogin={(token, email) => {
             setStudentSession(null);
             setStudentAttempts([]);
+            setStudentSentReports([]);
             setExams([]);
             setAllAttempts([]);
+            setAllSentReports([]);
             setServerStudents([]);
             setActiveExam(null);
             setReviewAttempt(null);
@@ -543,9 +621,11 @@ export function App() {
           onStudentSessionLogin={(token, nextUser) => {
             setAdminSession(null);
             setAllAttempts([]);
+            setAllSentReports([]);
             setServerStudents([]);
             setExams([]);
             setStudentAttempts([]);
+            setStudentSentReports([]);
             setActiveExam(null);
             setReviewAttempt(null);
             setStudentSession({ token, user: nextUser });

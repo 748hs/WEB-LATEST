@@ -1,13 +1,15 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Upload, FileText, Loader2, CheckCircle2, AlertTriangle, X } from "lucide-react";
 import type { ExamQuestion, ExtractedQuestionItem } from "../types";
 
 interface PdfUploadPreviewProps {
+  initialFile?: File | null;
   onApplyQuestions: (questions: ExamQuestion[]) => void;
   onClose: () => void;
 }
 
 export const PdfUploadPreview: React.FC<PdfUploadPreviewProps> = ({
+  initialFile,
   onApplyQuestions,
   onClose,
 }) => {
@@ -18,6 +20,7 @@ export const PdfUploadPreview: React.FC<PdfUploadPreviewProps> = ({
   const [formattedText, setFormattedText] = useState<string>("");
   const [customMarks, setCustomMarks] = useState<string>("2");
   const [replyInput, setReplyInput] = useState<string>("");
+  const handledInitialRef = useRef<File | null>(null);
 
   const handleExtract = async (selectedFile: File) => {
     setFile(selectedFile);
@@ -53,6 +56,13 @@ export const PdfUploadPreview: React.FC<PdfUploadPreviewProps> = ({
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (initialFile && handledInitialRef.current !== initialFile) {
+      handledInitialRef.current = initialFile;
+      void handleExtract(initialFile);
+    }
+  }, [initialFile]);
 
   const applyWithMarks = (marksPerQuestion: number) => {
     if (extracted.length === 0) return;
@@ -125,14 +135,14 @@ export const PdfUploadPreview: React.FC<PdfUploadPreviewProps> = ({
           <label className="flex flex-col items-center justify-center gap-2 p-6 rounded-xl border border-dashed border-slate-300 dark:border-[#2c394a] bg-slate-50 dark:bg-[#091628] cursor-pointer hover:border-[#25afd2] transition-colors">
             <Upload className="w-7 h-7 text-[#25afd2]" />
             <span className="text-sm font-medium text-slate-800 dark:text-[#e9f3fb]">
-              {file ? file.name : "Select PDF, Word (.docx / .doc), or scanned image"}
+              {file ? file.name : "Select PDF, Word (.docx / .doc), RTF, TXT, or scanned image"}
             </span>
             <span className="text-xs text-slate-500 dark:text-[#9cb4cb]">
               Extracts up to 30 word-for-word questions with OCR support
             </span>
             <input
               type="file"
-              accept=".pdf,.docx,.doc,image/*"
+              accept=".pdf,.docx,.doc,.rtf,.txt,image/*"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];

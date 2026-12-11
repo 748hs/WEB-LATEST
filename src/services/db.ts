@@ -19,7 +19,8 @@ import {
   type UpdateData,
 } from "firebase/firestore";
 import type { User } from "firebase/auth";
-import { auth, db } from "../firebase";
+import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
+import { auth, db, storage } from "../firebase";
 import type {
   Announcement,
   Exam,
@@ -27,6 +28,8 @@ import type {
   ExamQuestion,
   GradedQuestionResult,
   MarkingKeyAuditEntry,
+  SentStudentReport,
+  StudentReportRowItem,
   UserProfile,
 } from "../types";
 
@@ -148,6 +151,45 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${rand}`;
 }
 
+const CANONICAL_USER_KEYS = new Set([
+  "uid",
+  "email",
+  "displayName",
+  "photoURL",
+  "phone",
+  "bio",
+  "targetLicenceClass",
+  "role",
+  "blocked",
+  "notificationsEnabled",
+  "studyReminders",
+  "showExplanations",
+  "theme",
+  "isOnline",
+  "lastLoginAt",
+  "lastSeenAt",
+  "createdAt",
+  "updatedAt",
+]);
+
+function hasCanonicalUserShape(data: DocumentData, expectedUid: string): boolean {
+  const keys = Object.keys(data);
+  if (keys.some((k) => !CANONICAL_USER_KEYS.has(k))) return false;
+  if (data.uid !== expectedUid) return false;
+  if (typeof data.email !== "string" || data.email.length < 3 || data.email.length > 200) return false;
+  if (typeof data.displayName !== "string" || data.displayName.length < 1 || data.displayName.length > 120) return false;
+  if (data.role !== "student" && data.role !== "admin") return false;
+  if (typeof data.blocked !== "boolean") return false;
+  if (!(data.createdAt instanceof Timestamp) || !(data.updatedAt instanceof Timestamp)) return false;
+  if ("photoURL" in data && (typeof data.photoURL !== "string" || data.photoURL.length > 1024)) return false;
+  if ("phone" in data && (typeof data.phone !== "string" || data.phone.length > 40)) return false;
+  if ("bio" in data && (typeof data.bio !== "string" || data.bio.length > 500)) return false;
+  if ("targetLicenceClass" in data && (typeof data.targetLicenceClass !== "string" || data.targetLicenceClass.length > 80)) return false;
+  if ("lastLoginAt" in data && !(data.lastLoginAt instanceof Timestamp)) return false;
+  if ("lastSeenAt" in data && !(data.lastSeenAt instanceof Timestamp)) return false;
+  return true;
+}
+
 export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile> {
   const path = `users/${firebaseUser.uid}`;
   try {
@@ -160,14 +202,54 @@ export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile
         firebaseUser.email || "",
         data
       );
+      const effectiveRole =
+        firebaseUser.emailVerified && isBootstrapAdminEmail(firebaseUser.email)
+          ? "admin"
+          : mapped.role;
+
+      if (!hasCanonicalUserShape(data, firebaseUser.uid)) {
+        const cleanEmail = (mapped.email || firebaseUser.email || "")
+          .trim()
+          .toLowerCase()
+          .slice(0, 200);
+        const cleanDisplayName = (
+          mapped.displayName ||
+          firebaseUser.displayName ||
+          cleanEmail.split("@")[0] ||
+          "Learner"
+        )
+          .trim()
+          .slice(0, 120);
+        await setDoc(ref, {
+          uid: firebaseUser.uid,
+          email: cleanEmail,
+          displayName: cleanDisplayName || "Learner",
+          photoURL: (mapped.photoURL || firebaseUser.photoURL || "").slice(0, 1024),
+          phone: (mapped.phone || "").slice(0, 40),
+          bio: (mapped.bio || "").slice(0, 500),
+          targetLicenceClass: (
+            mapped.targetLicenceClass || "Class B (Light Motor Vehicle)"
+          ).slice(0, 80),
+          role: effectiveRole,
+          blocked: Boolean(mapped.blocked),
+          notificationsEnabled: mapped.notificationsEnabled ?? true,
+          studyReminders: mapped.studyReminders ?? true,
+          showExplanations: mapped.showExplanations ?? true,
+          theme: mapped.theme === "light" ? "light" : "dark",
+          isOnline: true,
+          lastLoginAt: serverTimestamp(),
+          lastSeenAt: serverTimestamp(),
+          createdAt:
+            data.createdAt instanceof Timestamp ? data.createdAt : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       return {
         ...mapped,
         displayName: mapped.displayName || firebaseUser.displayName || "Student",
         photoURL: mapped.photoURL || firebaseUser.photoURL || "",
-        role:
-          firebaseUser.emailVerified && isBootstrapAdminEmail(firebaseUser.email)
-            ? "admin"
-            : mapped.role,
+        role: effectiveRole,
       };
     }
 
@@ -286,31 +368,83 @@ export async function updateUserProfile(
   }
 }
 
-export async function recordUserLoginPresence(uid: string): Promise<void> {
+async function writeUserPresenceWithFallback(
+  uid: string,
+  options: { isOnline: boolean; markLogin: boolean }
+): Promise<void> {
   const path = `users/${uid}`;
+  const userRef = doc(db, "users", uid);
+  const patch: UpdateData<DocumentData> = {
+    isOnline: Boolean(options.isOnline),
+    lastSeenAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (options.markLogin) {
+    patch.lastLoginAt = serverTimestamp();
+  }
+
   try {
-    await updateDoc(doc(db, "users", uid), {
-      isOnline: true,
-      lastLoginAt: serverTimestamp(),
-      lastSeenAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    await updateDoc(userRef, patch);
+  } catch (updateErr) {
+    try {
+      const snap = await getDoc(userRef);
+      const data = snap.exists() ? snap.data() : {};
+      const mapped = mapUserProfileDoc(uid, auth.currentUser?.email || "", data);
+      const rawEmail = (mapped.email || auth.currentUser?.email || "")
+        .trim()
+        .toLowerCase()
+        .slice(0, 200);
+      const cleanEmail =
+        rawEmail.length >= 3 ? rawEmail : `${uid.slice(0, 40)}@student.local`;
+      const cleanDisplayName =
+        (mapped.displayName || auth.currentUser?.displayName || cleanEmail.split("@")[0] || "Learner")
+          .trim()
+          .slice(0, 120) || "Learner";
+
+      await setDoc(userRef, {
+        uid,
+        email: cleanEmail,
+        displayName: cleanDisplayName,
+        photoURL: (mapped.photoURL || auth.currentUser?.photoURL || "").slice(0, 1024),
+        phone: (mapped.phone || "").slice(0, 40),
+        bio: (mapped.bio || "").slice(0, 500),
+        targetLicenceClass: (
+          mapped.targetLicenceClass || "Class B (Light Motor Vehicle)"
+        ).slice(0, 80),
+        role:
+          auth.currentUser?.emailVerified && isBootstrapAdminEmail(cleanEmail)
+            ? "admin"
+            : mapped.role === "admin"
+            ? "admin"
+            : "student",
+        blocked: Boolean(mapped.blocked),
+        notificationsEnabled: mapped.notificationsEnabled ?? true,
+        studyReminders: mapped.studyReminders ?? true,
+        showExplanations: mapped.showExplanations ?? true,
+        theme: mapped.theme === "light" ? "light" : "dark",
+        isOnline: Boolean(options.isOnline),
+        ...(options.markLogin
+          ? { lastLoginAt: serverTimestamp() }
+          : data.lastLoginAt instanceof Timestamp
+          ? { lastLoginAt: data.lastLoginAt }
+          : {}),
+        lastSeenAt: serverTimestamp(),
+        createdAt:
+          data.createdAt instanceof Timestamp ? data.createdAt : serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      handleFirestoreError(updateErr, OperationType.UPDATE, path);
+    }
   }
 }
 
+export async function recordUserLoginPresence(uid: string): Promise<void> {
+  await writeUserPresenceWithFallback(uid, { isOnline: true, markLogin: true });
+}
+
 export async function updateUserPresence(uid: string, isOnline: boolean): Promise<void> {
-  const path = `users/${uid}`;
-  try {
-    await updateDoc(doc(db, "users", uid), {
-      isOnline: Boolean(isOnline),
-      lastSeenAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  await writeUserPresenceWithFallback(uid, { isOnline, markLogin: false });
 }
 
 export function subscribeAllUsers(
@@ -351,9 +485,48 @@ export async function listAllUsers(): Promise<UserProfile[]> {
 
 export async function toggleUserBlocked(uid: string, blocked: boolean): Promise<void> {
   const path = `users/${uid}`;
+  const userRef = doc(db, "users", uid);
   try {
-    await updateDoc(doc(db, "users", uid), {
-      blocked,
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      throw new Error("Student account record does not exist.");
+    }
+    const data = snap.data();
+    if (hasCanonicalUserShape(data, uid)) {
+      await updateDoc(userRef, {
+        blocked: Boolean(blocked),
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    const mapped = mapUserProfileDoc(uid, "", data);
+    const rawEmail = (mapped.email || "").trim().toLowerCase().slice(0, 200);
+    const cleanEmail = rawEmail.length >= 3 ? rawEmail : `${uid.slice(0, 40)}@student.local`;
+    const cleanDisplayName =
+      (mapped.displayName || cleanEmail.split("@")[0] || "Learner").trim().slice(0, 120) ||
+      "Learner";
+
+    await setDoc(userRef, {
+      uid,
+      email: cleanEmail,
+      displayName: cleanDisplayName,
+      photoURL: (mapped.photoURL || "").slice(0, 1024),
+      phone: (mapped.phone || "").slice(0, 40),
+      bio: (mapped.bio || "").slice(0, 500),
+      targetLicenceClass: (
+        mapped.targetLicenceClass || "Class B (Light Motor Vehicle)"
+      ).slice(0, 80),
+      role: mapped.role === "admin" ? "admin" : "student",
+      blocked: Boolean(blocked),
+      notificationsEnabled: mapped.notificationsEnabled ?? true,
+      studyReminders: mapped.studyReminders ?? true,
+      showExplanations: mapped.showExplanations ?? true,
+      theme: mapped.theme === "light" ? "light" : "dark",
+      isOnline: Boolean(mapped.isOnline),
+      ...(data.lastLoginAt instanceof Timestamp ? { lastLoginAt: data.lastLoginAt } : {}),
+      ...(data.lastSeenAt instanceof Timestamp ? { lastSeenAt: data.lastSeenAt } : {}),
+      createdAt: data.createdAt instanceof Timestamp ? data.createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -372,6 +545,7 @@ export async function deleteUserRecord(uid: string): Promise<void> {
 
 const FIRESTORE_DIAGRAM_PREFIX = "firestore-diagram://";
 const MAX_DIAGRAM_DATA_URL_LENGTH = 440000;
+const MAX_DIAGRAM_UPLOAD_BYTES = 15 * 1024 * 1024;
 const diagramMemoryCache = new Map<string, string>();
 const diagramInFlightRequests = new Map<string, Promise<string>>();
 
@@ -381,9 +555,15 @@ export function getCachedDiagramDataUrl(rawUrl?: string): string | null {
   return diagramMemoryCache.get(rawUrl) || null;
 }
 
+export function registerDiagramPreviewCache(refUrl: string, resolvedUrl: string): void {
+  if (refUrl && resolvedUrl) {
+    diagramMemoryCache.set(refUrl, resolvedUrl);
+  }
+}
+
 function sanitizeDiagramUrl(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim().slice(0, 500);
+  const trimmed = raw.trim().slice(0, 2048);
   if (!trimmed) return undefined;
   if (
     /^firestore-diagram:\/\/[a-zA-Z0-9_-]{1,128}$/.test(trimmed) ||
@@ -395,6 +575,33 @@ function sanitizeDiagramUrl(raw: unknown): string | undefined {
   return undefined;
 }
 
+function inferDiagramMimeType(file: File): string {
+  const explicit = (file.type || "").toLowerCase().trim();
+  if (explicit) return explicit;
+  const lower = (file.name || "").toLowerCase();
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  if (lower.endsWith(".bmp")) return "image/bmp";
+  if (lower.endsWith(".avif")) return "image/avif";
+  if (lower.endsWith(".ico")) return "image/x-icon";
+  if (lower.endsWith(".tif") || lower.endsWith(".tiff")) return "image/tiff";
+  if (lower.endsWith(".heic")) return "image/heic";
+  if (lower.endsWith(".heif")) return "image/heif";
+  return "";
+}
+
+function isSupportedDiagramFile(file: File, mimeType: string): boolean {
+  if (mimeType === "application/pdf" || mimeType.startsWith("image/")) {
+    return true;
+  }
+  const lower = (file.name || "").toLowerCase();
+  return /\.(pdf|png|jpe?g|webp|gif|svg|bmp|avif|ico|tiff?|heic|heif)$/i.test(lower);
+}
+
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -402,10 +609,10 @@ function readFileAsDataUrl(file: File): Promise<string> {
       if (typeof reader.result === "string") {
         resolve(reader.result);
       } else {
-        reject(new Error("Could not read image file."));
+        reject(new Error("Could not read selected file."));
       }
     };
-    reader.onerror = () => reject(new Error("Failed to read selected image file."));
+    reader.onerror = () => reject(new Error("Failed to read selected file."));
     reader.readAsDataURL(file);
   });
 }
@@ -414,26 +621,42 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("Unable to decode image file. Use PNG, JPG, WebP, or GIF."));
+    img.onerror = () => reject(new Error("Unable to decode image file in this browser."));
     img.src = src;
   });
 }
 
-async function compressDiagramToDataUrl(
-  file: File
+async function compressRasterOrRawDiagramToDataUrl(
+  file: File,
+  mimeType: string
 ): Promise<{ dataUrl: string; mimeType: string }> {
-  const allowedTypes = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]);
-  const fileType = (file.type || "").toLowerCase();
-  if (fileType && !allowedTypes.has(fileType)) {
-    throw new Error("Unsupported image format. Please choose a PNG, JPG, WebP, or GIF image.");
+  const rawDataUrl = await readFileAsDataUrl(file);
+  const directPattern =
+    /^data:(image\/(jpeg|jpg|png|webp|gif|svg\+xml)|application\/pdf);base64,[a-zA-Z0-9+/=]+$/i;
+
+  if (mimeType === "application/pdf" || mimeType === "image/svg+xml") {
+    const normalizedDataUrl =
+      mimeType === "image/svg+xml" && rawDataUrl.startsWith("data:image/svg+xml;") && !rawDataUrl.includes(";base64,")
+        ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(await file.text())))}`
+        : rawDataUrl;
+
+    if (normalizedDataUrl.length <= MAX_DIAGRAM_DATA_URL_LENGTH && directPattern.test(normalizedDataUrl)) {
+      return {
+        dataUrl: normalizedDataUrl,
+        mimeType,
+      };
+    }
+    throw new Error(
+      mimeType === "application/pdf"
+        ? "This PDF exceeds Firestore's inline document limit (~320 KB). Enable Firebase Storage rules for larger PDFs or upload a smaller PDF."
+        : "This SVG file exceeds Firestore's inline document limit (~320 KB). Please optimize it or enable Firebase Storage rules."
+    );
   }
 
-  const rawDataUrl = await readFileAsDataUrl(file);
-  const validPattern = /^data:image\/(jpeg|jpg|png|webp|gif);base64,[a-zA-Z0-9+/=]+$/i;
-  if (validPattern.test(rawDataUrl) && rawDataUrl.length <= 260000) {
+  if (directPattern.test(rawDataUrl) && rawDataUrl.length <= 260000) {
     return {
       dataUrl: rawDataUrl,
-      mimeType: (file.type || "image/png").slice(0, 40),
+      mimeType: (mimeType || "image/png").slice(0, 80),
     };
   }
 
@@ -467,7 +690,7 @@ async function compressDiagramToDataUrl(
       step.quality !== undefined
         ? canvas.toDataURL(step.mime, step.quality)
         : canvas.toDataURL(step.mime);
-    if (candidate.length <= MAX_DIAGRAM_DATA_URL_LENGTH && validPattern.test(candidate)) {
+    if (candidate.length <= MAX_DIAGRAM_DATA_URL_LENGTH && directPattern.test(candidate)) {
       return {
         dataUrl: candidate,
         mimeType: step.mime,
@@ -476,7 +699,7 @@ async function compressDiagramToDataUrl(
   }
 
   throw new Error(
-    "Selected diagram image is too large even after compression. Please use a smaller image (under 4 MB)."
+    "Selected diagram image is too large even after compression. Please use a smaller file."
   );
 }
 
@@ -486,24 +709,102 @@ export async function uploadDiagramToFirestore(
 ): Promise<{ url: string; filename: string }> {
   const uid = auth.currentUser?.uid || adminUid;
   if (!uid) {
-    throw new Error("You must be signed in as an admin to save diagrams to cloud storage.");
+    throw new Error("You must be signed in to upload diagrams to cloud storage.");
   }
 
-  const { dataUrl, mimeType } = await compressDiagramToDataUrl(file);
+  if (file.size <= 0) {
+    throw new Error("The selected file is empty.");
+  }
+  if (file.size > MAX_DIAGRAM_UPLOAD_BYTES) {
+    throw new Error("File is too large. Please select an image or PDF under 15 MB.");
+  }
+
+  const detectedMime = inferDiagramMimeType(file);
+  if (!isSupportedDiagramFile(file, detectedMime)) {
+    throw new Error(
+      "Unsupported file format. Please choose an image (JPG, PNG, WEBP, GIF, SVG) or a PDF file."
+    );
+  }
+
+  const mimeType = (detectedMime || "image/png").slice(0, 80);
   const diagramId = makeId("diag");
   const filename = (file.name || "diagram.png").trim().slice(0, 180) || "diagram.png";
+  const safeStorageName = filename.replace(/[^\w.-]+/g, "_").slice(0, 100) || "diagram";
+  const storagePath = `diagrams/${uid}/${diagramId}_${safeStorageName}`;
   const path = `diagrams/${diagramId}`;
+
+  let downloadUrl: string | null = null;
+  let storageErrorMessage: string | null = null;
+
+  // Step 1: Attempt Firebase Storage upload with a fast timeout so admins never wait unnecessarily
+  try {
+    const storageRef = ref(storage, storagePath);
+    const storageAttempt = (async () => {
+      await uploadBytes(storageRef, file, {
+        contentType: mimeType,
+        customMetadata: {
+          uploadedBy: uid,
+          originalFilename: filename,
+        },
+      });
+      return getDownloadURL(storageRef);
+    })();
+    const timeoutAttempt = new Promise<never>((_, reject) => {
+      window.setTimeout(
+        () => reject(new Error("Firebase Storage timeout; saving directly to Firestore.")),
+        3200
+      );
+    });
+    downloadUrl = await Promise.race([storageAttempt, timeoutAttempt]);
+  } catch (storageError) {
+    storageErrorMessage =
+      storageError instanceof Error ? storageError.message : "Firebase Storage upload failed.";
+    console.warn("Firebase Storage diagram upload failed, saving directly to Firestore:", storageErrorMessage);
+  }
+
+  // Step 2: Save diagram record in Firestore `diagrams` collection
+  if (downloadUrl) {
+    try {
+      await setDoc(doc(db, "diagrams", diagramId), {
+        downloadUrl,
+        storagePath,
+        filename,
+        mimeType,
+        sizeBytes: file.size,
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+      });
+      diagramMemoryCache.set(downloadUrl, downloadUrl);
+      return { url: downloadUrl, filename };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  // Step 3: Resilient fallback if Storage bucket rules/CORS are not yet active
+  let fallbackData: { dataUrl: string; mimeType: string };
+  try {
+    fallbackData = await compressRasterOrRawDiagramToDataUrl(file, mimeType);
+  } catch (prepErr) {
+    const prepMsg = prepErr instanceof Error ? prepErr.message : String(prepErr);
+    throw new Error(
+      storageErrorMessage
+        ? `Firebase Storage upload failed (${storageErrorMessage}). ${prepMsg}`
+        : prepMsg
+    );
+  }
 
   try {
     await setDoc(doc(db, "diagrams", diagramId), {
-      dataUrl,
+      dataUrl: fallbackData.dataUrl,
       filename,
-      mimeType: mimeType.slice(0, 40),
+      mimeType: fallbackData.mimeType.slice(0, 80),
+      sizeBytes: file.size,
       createdBy: uid,
       createdAt: serverTimestamp(),
     });
     const refUrl = `${FIRESTORE_DIAGRAM_PREFIX}${diagramId}`;
-    diagramMemoryCache.set(refUrl, dataUrl);
+    diagramMemoryCache.set(refUrl, fallbackData.dataUrl);
     return { url: refUrl, filename };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -534,12 +835,15 @@ export async function fetchDiagramDataUrl(diagramUrl: string): Promise<string> {
         throw new Error("Diagram could not be found in cloud storage.");
       }
       const data = snap.data();
-      const dataUrl = typeof data.dataUrl === "string" ? data.dataUrl : "";
-      if (!dataUrl) {
+      const resolved =
+        (typeof data.downloadUrl === "string" && data.downloadUrl) ||
+        (typeof data.dataUrl === "string" && data.dataUrl) ||
+        "";
+      if (!resolved) {
         throw new Error("Cloud diagram record is empty.");
       }
-      diagramMemoryCache.set(diagramUrl, dataUrl);
-      return dataUrl;
+      diagramMemoryCache.set(diagramUrl, resolved);
+      return resolved;
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, path);
     } finally {
@@ -1367,3 +1671,137 @@ export async function seedSampleDrivingExams(adminUid: string): Promise<number> 
   }
   return samples.length;
 }
+
+function mapSentReportDoc(id: string, data: Record<string, unknown>): SentStudentReport {
+  const rawRows = Array.isArray(data.rows) ? data.rows : [];
+  const rows: StudentReportRowItem[] = rawRows.map((item, idx) => {
+    const r = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+    return {
+      sequenceLabel: String(r.sequenceLabel || `Test ${idx + 1}`),
+      examTitle: String(r.examTitle || `Test ${idx + 1}`),
+      category: String(r.category || "Driving Theory"),
+      dateLabel: String(r.dateLabel || ""),
+      score: Number(r.score) || 0,
+      totalMarks: Number(r.totalMarks) || 0,
+      percentage: Number(r.percentage) || 0,
+      passed: Boolean(r.passed),
+    };
+  });
+
+  return {
+    id,
+    studentUid: String(data.studentUid || ""),
+    studentName: String(data.studentName || ""),
+    studentEmail: String(data.studentEmail || ""),
+    title: String(data.title || "Performance Report"),
+    ...(typeof data.note === "string" && data.note.trim() ? { note: data.note.trim() } : {}),
+    totalObtained: Number(data.totalObtained) || 0,
+    totalPossible: Number(data.totalPossible) || 0,
+    overallPercentage: Number(data.overallPercentage) || 0,
+    passedCount: Number(data.passedCount) || 0,
+    testsCount: Number(data.testsCount) || rows.length,
+    rows,
+    sentByUid: String(data.sentByUid || ""),
+    sentByName: String(data.sentByName || "Instructor"),
+    createdAt: toIsoString(data.createdAt),
+  };
+}
+
+export async function sendStudentReportToStudent(params: {
+  student: UserProfile;
+  rows: StudentReportRowItem[];
+  totalObtained: number;
+  totalPossible: number;
+  overallPercentage: number;
+  passedCount: number;
+  adminUid: string;
+  adminName: string;
+  note?: string;
+}): Promise<string> {
+  const reportId = makeId("rep");
+  const path = `studentReports/${reportId}`;
+  const cleanNote = (params.note || "").trim().slice(0, 1000);
+  const cleanRows = params.rows.slice(0, 100).map((r, idx) => ({
+    sequenceLabel: String(r.sequenceLabel || `Test ${idx + 1}`).slice(0, 40),
+    examTitle: String(r.examTitle || `Test ${idx + 1}`).slice(0, 160),
+    category: String(r.category || "Driving Theory").slice(0, 80),
+    dateLabel: String(r.dateLabel || "").slice(0, 40),
+    score: Math.max(0, Number(r.score) || 0),
+    totalMarks: Math.max(0, Number(r.totalMarks) || 0),
+    percentage: Math.max(0, Math.min(100, Number(r.percentage) || 0)),
+    passed: Boolean(r.passed),
+  }));
+
+  try {
+    await setDoc(doc(db, "studentReports", reportId), {
+      studentUid: params.student.uid,
+      studentName: (params.student.displayName || "Student").slice(0, 120),
+      studentEmail: (params.student.email || `${params.student.uid}@student.local`).slice(0, 200),
+      title: `Performance Report - ${(params.student.displayName || "Student").slice(0, 120)}`.slice(0, 160),
+      ...(cleanNote ? { note: cleanNote } : {}),
+      totalObtained: Math.max(0, Number(params.totalObtained) || 0),
+      totalPossible: Math.max(0, Number(params.totalPossible) || 0),
+      overallPercentage: Math.max(0, Math.min(100, Number(params.overallPercentage) || 0)),
+      passedCount: Math.max(0, Number(params.passedCount) || 0),
+      testsCount: cleanRows.length,
+      rows: cleanRows,
+      sentByUid: params.adminUid,
+      sentByName: (params.adminName || "Academy Admin").slice(0, 120),
+      createdAt: serverTimestamp(),
+    });
+    return reportId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeStudentSentReports(
+  uid: string,
+  onData: (reports: SentStudentReport[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = "studentReports";
+  const q = query(
+    collection(db, "studentReports"),
+    where("studentUid", "==", uid),
+    limit(30)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => mapSentReportDoc(d.id, d.data()));
+      list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) onError(wrapped);
+      }
+    }
+  );
+}
+
+export function subscribeAllSentReports(
+  onData: (reports: SentStudentReport[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = "studentReports";
+  const q = query(collection(db, "studentReports"), orderBy("createdAt", "desc"), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => mapSentReportDoc(d.id, d.data()));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) onError(wrapped);
+      }
+    }
+  );
+}
+

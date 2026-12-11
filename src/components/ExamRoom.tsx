@@ -198,6 +198,7 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                   <div className="p-3 sm:p-4 rounded-xl bg-slate-50 dark:bg-[#091628] border border-slate-200 dark:border-[#2c394a] flex flex-col items-center gap-2">
                     <DiagramImage
                       src={currentQuestion.diagramUrl}
+                      filename={currentQuestion.diagramName}
                       alt={`Diagram for Question ${currentQuestion.number}`}
                       className="max-h-72 w-auto max-w-full rounded-lg object-contain"
                     />

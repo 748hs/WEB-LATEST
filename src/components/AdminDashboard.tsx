@@ -19,12 +19,12 @@ import {
   Sparkles,
   Eye,
   TrendingUp,
-  RefreshCw,
   Download,
   Printer,
   Share2,
   Clock,
   ExternalLink,
+  Send,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -40,6 +40,7 @@ import type {
   Exam,
   ExamAttempt,
   ExamQuestion,
+  SentStudentReport,
   UserProfile,
 } from "../types";
 import {
@@ -51,6 +52,7 @@ import {
   deleteUserRecord,
   listAllUsers,
   seedSampleDrivingExams,
+  sendStudentReportToStudent,
   subscribeAllUsers,
   toggleUserBlocked,
   updateExam,
@@ -64,6 +66,7 @@ import {
   deleteServerUserRecord,
   fetchAdminBootstrap,
   seedServerSampleExams,
+  sendServerStudentReport,
   toggleServerUserBlocked,
   updateServerExam,
 } from "../services/portalApi";
@@ -71,13 +74,16 @@ import { MarkingKeysModal } from "./MarkingKeysModal";
 import { ManualExamBuilderModal } from "./ManualExamBuilderModal";
 import { PdfUploadPreview } from "./PdfUploadPreview";
 import {
+  ConfigureExamWorkspaceModal,
+  type CurriculumParameters,
+} from "./ConfigureExamWorkspaceModal";
+import {
   formatLastLoginDetails,
   formatLastSeenLabel,
   isStudentOnline,
 } from "../utils/studentPresence";
 import {
   buildStudentPerformanceReport,
-  downloadAllStudentsReportPdf,
   downloadStudentReportPdf,
   shareStudentReportOnWhatsApp,
   type StudentPerformanceReport,
@@ -88,6 +94,7 @@ interface AdminDashboardProps {
   exams: Exam[];
   attempts: ExamAttempt[];
   announcements: Announcement[];
+  sentReports?: SentStudentReport[];
   isPhoneMode: boolean;
   hasFirebaseSession: boolean;
   serverToken?: string | null;
@@ -104,6 +111,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   exams,
   attempts,
   announcements,
+  sentReports = [],
   isPhoneMode,
   hasFirebaseSession,
   serverToken,
@@ -130,14 +138,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     whatsappUrl: string;
   } | null>(null);
   const [sharingPdf, setSharingPdf] = useState(false);
+  const [reportNote, setReportNote] = useState("");
+  const [sendingReport, setSendingReport] = useState(false);
 
   // Exam creation / editing
+  const [showConfigureWorkspace, setShowConfigureWorkspace] = useState(false);
   const [showCreateExam, setShowCreateExam] = useState(false);
   const [showExtractor, setShowExtractor] = useState(false);
   const [editingQuestionsExam, setEditingQuestionsExam] = useState<Exam | null>(null);
   const [markingKeysExam, setMarkingKeysExam] = useState<Exam | null>(null);
 
   const [draftQuestions, setDraftQuestions] = useState<ExamQuestion[]>([]);
+  const [draftInitialQuestionCount, setDraftInitialQuestionCount] = useState<number>(1);
+  const [draftExamMeta, setDraftExamMeta] = useState<{
+    title?: string;
+    category?: string;
+    description?: string;
+    durationMinutes?: number;
+  }>({});
+  const [extractorInitialFile, setExtractorInitialFile] = useState<File | null>(null);
+
+  const toDraftMeta = (params: CurriculumParameters) => ({
+    title: params.title,
+    category: params.subject || "Road Signs",
+    description: [
+      params.gradeClass ? `Grade/Class: ${params.gradeClass}` : "",
+      params.term ? `Term: ${params.term}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    durationMinutes: params.durationMinutes,
+  });
   const [seeding, setSeeding] = useState(false);
 
   // Quick inline edit on exam row/card
@@ -157,7 +188,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   useEffect(() => {
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
-    }, 30_000);
+    }, 10_000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -212,13 +243,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [hasFirebaseSession, useServerMode]);
 
   useEffect(() => {
-    if (!useServerMode || (activeTab !== "students" && activeTab !== "results")) return;
-    void loadStudents();
+    if (!useServerMode) return;
+    void loadStudents(true);
     const intervalId = window.setInterval(() => {
       void loadStudents(true);
-    }, 30_000);
+    }, 5_000);
     return () => window.clearInterval(intervalId);
-  }, [activeTab, useServerMode, loadStudents]);
+  }, [useServerMode, loadStudents]);
 
   const registeredStudents = useMemo(
     () => students.filter((s) => s.role !== "admin"),
@@ -236,6 +267,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const onlineStudentsCount = useMemo(
     () => registeredStudents.filter((s) => isStudentOnline(s, nowMs)).length,
     [registeredStudents, nowMs]
+  );
+
+  const sortedStudentsByName = useMemo(
+    () =>
+      [...registeredStudents].sort((a, b) =>
+        (a.displayName || "").localeCompare(b.displayName || "")
+      ),
+    [registeredStudents]
   );
 
   const filteredExams = useMemo(() => {
@@ -289,6 +328,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await createExam(payload, user.uid);
     }
     setDraftQuestions([]);
+    setDraftInitialQuestionCount(1);
+    setDraftExamMeta({});
     setShowCreateExam(false);
     setNotice(
       payload.published
@@ -497,13 +538,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleDownloadIndividualPdf = (student: UserProfile) => {
     const { filename } = downloadStudentReportPdf(student, attempts);
-    setNotice(`Downloaded PDF report: ${filename}`);
-  };
-
-  const handleDownloadAllStudentsPdf = () => {
-    if (registeredStudents.length === 0) return;
-    const { filename, count } = downloadAllStudentsReportPdf(registeredStudents, attempts);
-    setNotice(`Downloaded combined PDF report for ${count} students: ${filename}`);
+    setNotice(`Downloaded ${student.displayName}'s PDF report: ${filename}`);
   };
 
   const handleShareWhatsApp = async (student: UserProfile) => {
@@ -530,6 +565,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleSendReportToStudent = async (
+    student: UserProfile,
+    studentReport: StudentPerformanceReport
+  ) => {
+    setSendingReport(true);
+    const safeInstructorName =
+      user.displayName && !user.displayName.includes("@")
+        ? user.displayName
+        : "Maranatha Academy Instructor";
+    try {
+      if (useServerMode && serverToken) {
+        await sendServerStudentReport(serverToken, {
+          studentUid: student.uid,
+          studentName: student.displayName,
+          studentEmail: student.email,
+          rows: studentReport.rows,
+          totalObtained: studentReport.totalObtained,
+          totalPossible: studentReport.totalPossible,
+          overallPercentage: studentReport.overallPercentage,
+          passedCount: studentReport.passedCount,
+          sentByName: safeInstructorName,
+          note: reportNote,
+        });
+        if (onServerDataChanged) await onServerDataChanged();
+      } else {
+        await sendStudentReportToStudent({
+          student,
+          rows: studentReport.rows,
+          totalObtained: studentReport.totalObtained,
+          totalPossible: studentReport.totalPossible,
+          overallPercentage: studentReport.overallPercentage,
+          passedCount: studentReport.passedCount,
+          adminUid: user.uid,
+          adminName: safeInstructorName,
+          note: reportNote,
+        });
+      }
+      setReportNote("");
+      setNotice(
+        `Sent ${student.displayName}'s PDF performance report (${studentReport.totalObtained}/${studentReport.totalPossible}) directly to their Student Portal.`
+      );
+    } catch (err) {
+      setNotice(
+        err instanceof Error ? err.message : "Unable to send report to student."
+      );
+    } finally {
+      setSendingReport(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 py-6 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -545,7 +630,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowExtractor(true)}
+            onClick={() => {
+              setExtractorInitialFile(null);
+              setShowExtractor(true);
+            }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2]"
           >
             <FileUp className="w-3.5 h-3.5 text-[#25afd2]" />
@@ -553,7 +641,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setShowCreateExam(true)}
+            onClick={() => {
+              setDraftQuestions([]);
+              setDraftInitialQuestionCount(1);
+              setDraftExamMeta({});
+              setExtractorInitialFile(null);
+              setShowConfigureWorkspace(true);
+            }}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#25afd2] text-[#020d20] hover:bg-[#3cc0e1]"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -565,7 +659,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {!hasFirebaseSession && (
         <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-slate-800 dark:text-[#e9f3fb] flex flex-wrap items-center justify-between gap-3">
           <span>
-            Local preview session active ({user.email}). Connect Google Sign-In for permanent Cloud Firestore storage and automatic sync across all phones and computers.
+            Local preview session active. Connect Google Sign-In for permanent Cloud Firestore storage and automatic sync across all phones and computers.
           </span>
           <button
             type="button"
@@ -889,88 +983,106 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {activeTab === "students" && (
         <div className="space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-3.5 rounded-2xl groar-card-surface">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <span className="font-mono text-slate-600 dark:text-[#9cb4cb]">
-                Registered Students:{" "}
-                <strong className="text-slate-900 dark:text-[#e9f3fb]">
-                  {registeredStudents.length}
-                </strong>
-              </span>
-              <span className="text-slate-400">·</span>
-              <span className="inline-flex items-center gap-1.5 font-mono text-emerald-700 dark:text-[#6de18b]">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                Online: {onlineStudentsCount}
-              </span>
-              <span className="text-slate-400">·</span>
-              <span className="font-mono text-slate-600 dark:text-[#9cb4cb]">
-                Active: {registeredStudents.filter((s) => !s.blocked).length}
-              </span>
-              <span className="text-slate-400">·</span>
-              <span className="font-mono text-red-600 dark:text-red-400">
-                Blocked: {registeredStudents.filter((s) => s.blocked).length}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/80 dark:bg-[#091628] border border-slate-300 dark:border-[#2c394a]">
-                {(
-                  [
-                    { id: "all", label: "All" },
-                    { id: "online", label: "Online" },
-                    { id: "active", label: "Active" },
-                    { id: "blocked", label: "Blocked" },
-                  ] as const
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setStudentStatusFilter(f.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                      studentStatusFilter === f.id
-                        ? "bg-[#132741] text-[#e9f3fb]"
-                        : "text-slate-600 dark:text-[#9cb4cb]"
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
+          <div className="flex flex-col gap-3 p-4 rounded-2xl groar-card-surface">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <span className="font-mono text-slate-600 dark:text-[#9cb4cb]">
+                  Registered Students:{" "}
+                  <strong className="text-slate-900 dark:text-[#e9f3fb]">
+                    {registeredStudents.length}
+                  </strong>
+                </span>
+                <span className="text-slate-400">·</span>
+                <span className="inline-flex items-center gap-1.5 font-mono text-emerald-700 dark:text-[#6de18b]">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  Active now: {onlineStudentsCount}
+                </span>
+                <span className="text-slate-400">·</span>
+                <span className="font-mono text-slate-600 dark:text-[#9cb4cb]">
+                  Offline: {Math.max(0, registeredStudents.length - onlineStudentsCount)}
+                </span>
+                <span className="text-slate-400">·</span>
+                <span className="font-mono text-red-600 dark:text-red-400">
+                  Blocked: {registeredStudents.filter((s) => s.blocked).length}
+                </span>
               </div>
-              <button
-                type="button"
-                onClick={handleDownloadAllStudentsPdf}
-                disabled={registeredStudents.length === 0}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[#25afd2] text-[#020d20] hover:bg-[#3cc0e1] disabled:opacity-50"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Download All PDF
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  triggerPrintReports(
-                    registeredStudents.map((s) =>
-                      buildStudentPerformanceReport(s, attempts, nowMs)
-                    )
-                  )
-                }
-                disabled={registeredStudents.length === 0}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2] disabled:opacity-50"
-              >
-                <Printer className="w-3.5 h-3.5 text-[#25afd2]" />
-                Print All Reports
-              </button>
-              <button
-                type="button"
-                onClick={() => void loadStudents()}
-                disabled={loadingStudents}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2] disabled:opacity-60"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 text-[#25afd2] ${loadingStudents ? "animate-spin" : ""}`}
-                />
-                Refresh
-              </button>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="admin-student-select"
+                    className="text-xs font-semibold text-slate-600 dark:text-[#9cb4cb] whitespace-nowrap"
+                  >
+                    Student:
+                  </label>
+                  <select
+                    id="admin-student-select"
+                    value={activeSelectedStudent?.uid || ""}
+                    onChange={(e) => {
+                      const picked =
+                        registeredStudents.find((s) => s.uid === e.target.value) || null;
+                      setSelectedStudent(picked);
+                      setConfirmDeleteUid(null);
+                      setWhatsappShareInfo(null);
+                    }}
+                    className="min-w-[190px] max-w-xs px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-[#091628] border border-slate-300 dark:border-[#2c394a] text-slate-900 dark:text-[#e9f3fb]"
+                  >
+                    <option value="">Select student by name...</option>
+                    {sortedStudentsByName.map((st) => (
+                      <option key={st.uid} value={st.uid}>
+                        {st.displayName} ({isStudentOnline(st, nowMs) ? "Active now" : "Offline"})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/80 dark:bg-[#091628] border border-slate-300 dark:border-[#2c394a]">
+                  {(
+                    [
+                      { id: "all", label: "All" },
+                      { id: "online", label: "Online" },
+                      { id: "active", label: "Active" },
+                      { id: "blocked", label: "Blocked" },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setStudentStatusFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        studentStatusFilter === f.id
+                          ? "bg-[#132741] text-[#e9f3fb]"
+                          : "text-slate-600 dark:text-[#9cb4cb]"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeSelectedStudent) {
+                      handleDownloadIndividualPdf(activeSelectedStudent);
+                    }
+                  }}
+                  disabled={!activeSelectedStudent}
+                  title={
+                    activeSelectedStudent
+                      ? `Download PDF report for ${activeSelectedStudent.displayName}`
+                      : "Select a student first to download their PDF report"
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#25afd2] text-[#020d20] hover:bg-[#3cc0e1] disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Report
+                </button>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-emerald-700 dark:text-[#6de18b] px-2">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  Live status active
+                </span>
+              </div>
             </div>
           </div>
 
@@ -996,7 +1108,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           )
                         : null;
                     const online = isStudentOnline(s, nowMs);
-                    const activityLabel = formatLastSeenLabel(s, nowMs);
+                    const lastSeenLabel = formatLastSeenLabel(s, nowMs);
+                    const lastLoginLabel = formatLastLoginDetails(s);
                     return (
                       <div
                         key={s.uid}
@@ -1017,25 +1130,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <div className="text-xs text-slate-500 dark:text-[#9cb4cb] truncate">
                               {s.email.replace(/@learners\.maranatha\.local$/i, "")}
                             </div>
-                            <div className="flex flex-wrap items-center gap-2 mt-1">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1.5 text-[11px]">
                               <span
-                                className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
+                                className={`inline-flex items-center gap-1.5 font-semibold ${
                                   online
                                     ? "text-emerald-700 dark:text-[#6de18b]"
                                     : "text-slate-500 dark:text-[#9cb4cb]"
                                 }`}
                               >
-                                {online ? (
-                                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                                ) : (
-                                  <Clock className="w-3 h-3 shrink-0" />
-                                )}
-                                {activityLabel}
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    online ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
+                                  }`}
+                                />
+                                {online ? "Active now" : "Offline"}
                               </span>
-                              <span className="text-[11px] font-mono text-[#25afd2]">
+                              {!online && (
+                                <span className="text-slate-500 dark:text-[#9cb4cb]">
+                                  · {lastSeenLabel}
+                                </span>
+                              )}
+                              <span className="font-mono text-[#25afd2]">
                                 · {sAttempts.length} {sAttempts.length === 1 ? "test" : "tests"}
                                 {sAvg !== null ? ` · Avg ${sAvg}%` : ""}
                               </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-[#9cb4cb] mt-0.5">
+                              Last login: {lastLoginLabel}
                             </div>
                           </div>
                           <span
@@ -1088,14 +1209,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               ) : (
                 <div className="rounded-2xl groar-card-surface overflow-hidden">
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm min-w-[540px]">
+                    <table className="w-full text-left text-sm min-w-[580px]">
                       <thead className="bg-slate-100 dark:bg-[#091628] border-b border-slate-200 dark:border-[#2c394a] text-xs text-slate-600 dark:text-[#9cb4cb]">
                         <tr>
                           <th className="px-4 py-3 font-semibold">Student</th>
-                          <th className="px-4 py-3 font-semibold">Login Activity</th>
+                          <th className="px-4 py-3 font-semibold">Presence &amp; Last Login</th>
                           <th className="px-4 py-3 font-semibold text-right">Tests</th>
                           <th className="px-4 py-3 font-semibold text-right">Avg</th>
-                          <th className="px-4 py-3 font-semibold">Status</th>
+                          <th className="px-4 py-3 font-semibold">Account</th>
                           <th className="px-4 py-3 font-semibold text-right">Manage</th>
                         </tr>
                       </thead>
@@ -1110,7 +1231,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 )
                               : null;
                           const online = isStudentOnline(s, nowMs);
-                          const activityLabel = formatLastSeenLabel(s, nowMs);
+                          const lastSeenLabel = formatLastSeenLabel(s, nowMs);
+                          const lastLoginLabel = formatLastLoginDetails(s);
                           return (
                             <tr
                               key={s.uid}
@@ -1131,24 +1253,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   {s.email.replace(/@learners\.maranatha\.local$/i, "")}
                                 </div>
                               </td>
-                              <td
-                                className="px-4 py-3 text-xs whitespace-nowrap"
-                                title={formatLastLoginDetails(s)}
-                              >
-                                <span
-                                  className={`inline-flex items-center gap-1.5 font-medium ${
-                                    online
-                                      ? "text-emerald-700 dark:text-[#6de18b]"
-                                      : "text-slate-600 dark:text-[#9cb4cb]"
-                                  }`}
-                                >
-                                  {online ? (
-                                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                                  ) : (
-                                    <Clock className="w-3 h-3 shrink-0 text-slate-400" />
+                              <td className="px-4 py-3 text-xs">
+                                <div className="flex items-center gap-1.5 font-semibold whitespace-nowrap">
+                                  <span
+                                    className={`w-2 h-2 rounded-full shrink-0 ${
+                                      online ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
+                                    }`}
+                                  />
+                                  <span
+                                    className={
+                                      online
+                                        ? "text-emerald-700 dark:text-[#6de18b]"
+                                        : "text-slate-600 dark:text-[#9cb4cb]"
+                                    }
+                                  >
+                                    {online ? "Active now" : "Offline"}
+                                  </span>
+                                  {!online && (
+                                    <span className="font-normal text-slate-500 dark:text-[#9cb4cb]">
+                                      · {lastSeenLabel}
+                                    </span>
                                   )}
-                                  {activityLabel}
-                                </span>
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-[#9cb4cb] mt-0.5 whitespace-nowrap">
+                                  Last login: {lastLoginLabel}
+                                </div>
                               </td>
                               <td className="px-4 py-3 font-mono text-xs text-right tabular-nums text-[#25afd2]">
                                 {sAttempts.length}
@@ -1408,78 +1537,125 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                       </div>
 
-                      {/* PDF Report & WhatsApp Share Actions */}
-                      <div className="p-3.5 rounded-xl bg-slate-100 dark:bg-[#091628] border border-slate-200 dark:border-[#2c394a] space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <div className="font-semibold text-slate-900 dark:text-[#e9f3fb]">
-                              Official Student Performance Report (PDF)
+                      {/* PDF Report, Send In-App & WhatsApp Share Actions */}
+                      {(() => {
+                        const studentSentHistory = sentReports.filter(
+                          (rep) => rep.studentUid === activeSelectedStudent.uid
+                        );
+                        return (
+                          <div className="p-3.5 rounded-xl bg-slate-100 dark:bg-[#091628] border border-slate-200 dark:border-[#2c394a] space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <div className="font-semibold text-slate-900 dark:text-[#e9f3fb]">
+                                  Official Student Performance Report (PDF)
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-[#9cb4cb]">
+                                  Includes {activeSelectedStudent.displayName}&apos;s Test 1–
+                                  {Math.max(1, studentReport.rows.length)} marks, percentages, and overall score.
+                                </div>
+                              </div>
+                              <div className="font-mono font-bold text-sm text-[#25afd2]">
+                                Overall: {studentReport.totalObtained}/{studentReport.totalPossible} (
+                                {studentReport.overallPercentage}%)
+                              </div>
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-[#9cb4cb]">
-                              Includes {activeSelectedStudent.displayName}&apos;s individual test marks and overall total.
-                            </div>
-                          </div>
-                          <div className="font-mono font-bold text-sm text-[#25afd2]">
-                            Overall: {studentReport.totalObtained}/{studentReport.totalPossible} (
-                            {studentReport.overallPercentage}%)
-                          </div>
-                        </div>
 
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadIndividualPdf(activeSelectedStudent)}
-                            className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#25afd2] text-[#020d20] hover:bg-[#3cc0e1]"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            Download PDF
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => triggerPrintReports([studentReport])}
-                            className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2]"
-                          >
-                            <Printer className="w-3.5 h-3.5 text-[#25afd2]" />
-                            Print Report
-                          </button>
-                          <button
-                            type="button"
-                            disabled={sharingPdf}
-                            onClick={() => void handleShareWhatsApp(activeSelectedStudent)}
-                            className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 text-emerald-800 dark:text-[#6de18b] border border-emerald-500/35 hover:bg-emerald-500/25 disabled:opacity-60"
-                          >
-                            <Share2 className="w-3.5 h-3.5" />
-                            {sharingPdf ? "Preparing..." : "Share WhatsApp"}
-                          </button>
-                        </div>
-
-                        {whatsappShareInfo && (
-                          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <span className="text-slate-800 dark:text-[#e9f3fb]">
-                              Saved <strong>{whatsappShareInfo.filename}</strong>. Open WhatsApp to send the summary and attach the PDF.
-                            </span>
-                            <div className="flex items-center gap-2">
-                              <a
-                                href={whatsappShareInfo.whatsappUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold bg-emerald-600 text-white hover:bg-emerald-500"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5" />
-                                Open WhatsApp
-                              </a>
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <input
+                                type="text"
+                                value={reportNote}
+                                onChange={(e) => setReportNote(e.target.value)}
+                                placeholder="Optional instructor note to include when sending report..."
+                                className="flex-1 px-3 py-2 rounded-xl text-xs bg-white dark:bg-[#0c1b2e] border border-slate-300 dark:border-[#2c394a] text-slate-900 dark:text-[#e9f3fb]"
+                              />
                               <button
                                 type="button"
-                                onClick={() => setWhatsappShareInfo(null)}
-                                className="p-1 text-slate-500 dark:text-[#9cb4cb]"
-                                aria-label="Dismiss WhatsApp prompt"
+                                disabled={sendingReport}
+                                onClick={() =>
+                                  void handleSendReportToStudent(
+                                    activeSelectedStudent,
+                                    studentReport
+                                  )
+                                }
+                                className="min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-60 whitespace-nowrap shrink-0"
                               >
-                                <X className="w-3.5 h-3.5" />
+                                {sendingReport ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Send className="w-3.5 h-3.5" />
+                                )}
+                                {sendingReport ? "Sending..." : "Send PDF Report to Student"}
                               </button>
                             </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadIndividualPdf(activeSelectedStudent)}
+                                className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#25afd2] text-[#020d20] hover:bg-[#3cc0e1]"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                Download Report
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => triggerPrintReports([studentReport])}
+                                className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2]"
+                              >
+                                <Printer className="w-3.5 h-3.5 text-[#25afd2]" />
+                                Print Report
+                              </button>
+                              <button
+                                type="button"
+                                disabled={sharingPdf}
+                                onClick={() => void handleShareWhatsApp(activeSelectedStudent)}
+                                className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 text-emerald-800 dark:text-[#6de18b] border border-emerald-500/35 hover:bg-emerald-500/25 disabled:opacity-60"
+                              >
+                                <Share2 className="w-3.5 h-3.5" />
+                                {sharingPdf ? "Preparing..." : "Share WhatsApp"}
+                              </button>
+                            </div>
+
+                            {studentSentHistory.length > 0 && (
+                              <div className="text-[11px] text-slate-600 dark:text-[#9cb4cb] pt-1">
+                                Sent in-app to {activeSelectedStudent.displayName}{" "}
+                                {studentSentHistory.length}{" "}
+                                {studentSentHistory.length === 1 ? "time" : "times"} · Latest:{" "}
+                                {new Date(studentSentHistory[0].createdAt).toLocaleString()} (
+                                {studentSentHistory[0].totalObtained}/
+                                {studentSentHistory[0].totalPossible})
+                              </div>
+                            )}
+
+                            {whatsappShareInfo && (
+                              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="text-slate-800 dark:text-[#e9f3fb]">
+                                  Saved <strong>{whatsappShareInfo.filename}</strong>. Open WhatsApp to send the summary and attach the PDF.
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <a
+                                    href={whatsappShareInfo.whatsappUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold bg-emerald-600 text-white hover:bg-emerald-500"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    Open WhatsApp
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => setWhatsappShareInfo(null)}
+                                    className="p-1 text-slate-500 dark:text-[#9cb4cb]"
+                                    aria-label="Dismiss WhatsApp prompt"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
+                        );
+                      })()}
 
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                         <div className="p-3 rounded-xl bg-slate-100 dark:bg-[#091628] border border-slate-200 dark:border-[#2c394a]">
@@ -1610,22 +1786,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                       )}
 
-                      <div className="pt-2 border-t border-slate-200 dark:border-[#2c394a] space-y-2">
-                        <div className="font-semibold text-slate-700 dark:text-[#e9f3fb]">
-                          Completed Tests &amp; Scores ({studentResults.length})
+                      <div className="pt-2 border-t border-slate-200 dark:border-[#2c394a] space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-semibold text-slate-700 dark:text-[#e9f3fb]">
+                            Complete Test Results ({chronological.length})
+                          </div>
+                          {chronological.length > 0 && (
+                            <div className="font-mono text-xs font-bold text-[#25afd2]">
+                              Overall: {studentReport.totalObtained}/{studentReport.totalPossible} (
+                              {studentReport.overallPercentage}%)
+                            </div>
+                          )}
                         </div>
-                        {studentResults.length === 0 ? (
+                        {chronological.length === 0 ? (
                           <p className="text-slate-500 dark:text-[#9cb4cb]">
                             No test or exam attempts recorded for this student yet.
                           </p>
-                        ) : (
-                          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                            {studentResults.map((res) => (
+                        ) : isPhoneMode ? (
+                          <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                            {chronological.map((res, idx) => (
                               <div
                                 key={res.id}
                                 className="p-3 rounded-xl bg-slate-100 dark:bg-[#091628] border border-slate-200 dark:border-[#2c394a] flex items-center justify-between gap-2"
                               >
                                 <div className="min-w-0">
+                                  <div className="font-mono text-[11px] font-bold text-[#25afd2]">
+                                    Test {idx + 1} · {new Date(res.createdAt).toLocaleDateString()}
+                                  </div>
                                   <div className="font-medium text-slate-900 dark:text-[#e9f3fb] truncate">
                                     {res.examTitle}
                                   </div>
@@ -1635,12 +1822,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     </span>
                                     <span
                                       className={
-                                        res.passed ? "text-[#6de18b]" : "text-red-400"
+                                        res.passed ? "text-[#6de18b]" : "text-amber-400"
                                       }
                                     >
                                       {res.passed ? "Passed" : "Needs Practice"}
                                     </span>
-                                    <span>· {new Date(res.createdAt).toLocaleString()}</span>
                                   </div>
                                 </div>
                                 <button
@@ -1649,10 +1835,73 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2] shrink-0"
                                 >
                                   <Eye className="w-3 h-3 text-[#25afd2]" />
-                                  View Results
+                                  View
                                 </button>
                               </div>
                             ))}
+                          </div>
+                        ) : (
+                          <div className="rounded-xl border border-slate-200 dark:border-[#2c394a] overflow-hidden">
+                            <div className="max-h-80 overflow-y-auto">
+                              <table className="w-full text-left text-xs">
+                                <thead className="bg-slate-100 dark:bg-[#091628] border-b border-slate-200 dark:border-[#2c394a] text-slate-600 dark:text-[#9cb4cb] sticky top-0">
+                                  <tr>
+                                    <th className="px-3 py-2.5 font-semibold">Test</th>
+                                    <th className="px-3 py-2.5 font-semibold">Examination</th>
+                                    <th className="px-3 py-2.5 font-semibold text-right">
+                                      Marks
+                                    </th>
+                                    <th className="px-3 py-2.5 font-semibold text-right">%</th>
+                                    <th className="px-3 py-2.5 font-semibold text-right">
+                                      Action
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-200 dark:divide-[#2c394a]">
+                                  {chronological.map((res, idx) => (
+                                    <tr
+                                      key={res.id}
+                                      className="hover:bg-slate-100/60 dark:hover:bg-[#091628]/60"
+                                    >
+                                      <td className="px-3 py-2.5 font-mono font-bold text-[#25afd2] whitespace-nowrap">
+                                        Test {idx + 1}
+                                      </td>
+                                      <td className="px-3 py-2.5">
+                                        <div className="font-medium text-slate-900 dark:text-[#e9f3fb]">
+                                          {res.examTitle}
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 dark:text-[#9cb4cb]">
+                                          {new Date(res.createdAt).toLocaleDateString()} ·{" "}
+                                          <span
+                                            className={
+                                              res.passed ? "text-[#6de18b]" : "text-amber-400"
+                                            }
+                                          >
+                                            {res.passed ? "Passed" : "Needs Practice"}
+                                          </span>
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-[#e9f3fb] whitespace-nowrap">
+                                        {res.score}/{res.totalMarks}
+                                      </td>
+                                      <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums text-[#25afd2] whitespace-nowrap">
+                                        {res.percentage}%
+                                      </td>
+                                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                        <button
+                                          type="button"
+                                          onClick={() => onViewAttempt(res)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2]"
+                                        >
+                                          <Eye className="w-3 h-3 text-[#25afd2]" />
+                                          View
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -1857,16 +2106,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
+      {showConfigureWorkspace && (
+        <ConfigureExamWorkspaceModal
+          isPhoneMode={isPhoneMode}
+          onStartManualOneByOne={(params) => {
+            setDraftExamMeta(toDraftMeta(params));
+            setDraftQuestions([]);
+            setDraftInitialQuestionCount(1);
+            setShowConfigureWorkspace(false);
+            setShowCreateExam(true);
+          }}
+          onPrePopulate30={(params) => {
+            setDraftExamMeta(toDraftMeta(params));
+            setDraftQuestions([]);
+            setDraftInitialQuestionCount(30);
+            setShowConfigureWorkspace(false);
+            setShowCreateExam(true);
+          }}
+          onSelectDocumentFile={(file, params) => {
+            setDraftExamMeta(toDraftMeta(params));
+            setExtractorInitialFile(file);
+            setShowConfigureWorkspace(false);
+            setShowExtractor(true);
+          }}
+          onClose={() => setShowConfigureWorkspace(false)}
+        />
+      )}
+
       {showCreateExam && (
         <ManualExamBuilderModal
           mode="create"
           initialQuestions={draftQuestions.length > 0 ? draftQuestions : undefined}
+          initialQuestionCount={draftInitialQuestionCount}
+          initialMeta={draftExamMeta}
           isPhoneMode={isPhoneMode}
           serverToken={useServerMode ? serverToken : null}
           onSave={handleSaveNewExamBuilder}
           onClose={() => {
             setShowCreateExam(false);
             setDraftQuestions([]);
+            setDraftInitialQuestionCount(1);
+            setDraftExamMeta({});
           }}
         />
       )}
@@ -1902,9 +2182,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {showExtractor && (
         <PdfUploadPreview
-          onClose={() => setShowExtractor(false)}
+          initialFile={extractorInitialFile}
+          onClose={() => {
+            setShowExtractor(false);
+            setExtractorInitialFile(null);
+          }}
           onApplyQuestions={(questions) => {
             setDraftQuestions(questions);
+            setExtractorInitialFile(null);
             setShowCreateExam(true);
           }}
         />

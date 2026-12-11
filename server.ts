@@ -141,12 +141,42 @@ interface StoredMarkingKeyAudit {
   editedAt: string;
 }
 
+interface StoredSentReportRow {
+  sequenceLabel: string;
+  examTitle: string;
+  category: string;
+  dateLabel: string;
+  score: number;
+  totalMarks: number;
+  percentage: number;
+  passed: boolean;
+}
+
+interface StoredSentReport {
+  id: string;
+  studentUid: string;
+  studentName: string;
+  studentEmail: string;
+  title: string;
+  note?: string;
+  totalObtained: number;
+  totalPossible: number;
+  overallPercentage: number;
+  passedCount: number;
+  testsCount: number;
+  rows: StoredSentReportRow[];
+  sentByUid: string;
+  sentByName: string;
+  createdAt: string;
+}
+
 interface PortalStore {
   students: StoredStudentRecord[];
   exams: StoredExam[];
   attempts: StoredAttempt[];
   announcements: StoredAnnouncement[];
   markingKeyHistory: Record<string, StoredMarkingKeyAudit[]>;
+  sentReports: StoredSentReport[];
 }
 
 const STORE_PATH = path.join(os.tmpdir(), "maranatha-academy-portal-store.json");
@@ -157,10 +187,24 @@ try {
   // non-fatal if tmpdir is read-only
 }
 
-function detectImageFormat(buf: Buffer): { ext: "png" | "jpg" | "gif" | "webp"; mime: string } | null {
-  if (buf.length < 12) return null;
+function detectImageFormat(
+  buf: Buffer
+): { ext: "png" | "jpg" | "gif" | "webp" | "bmp" | "svg" | "pdf" | "ico" | "tiff" | "avif"; mime: string } | null {
+  if (buf.length < 4) return null;
+  // PDF: %PDF-
+  if (
+    buf.length >= 5 &&
+    buf[0] === 0x25 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x44 &&
+    buf[3] === 0x46 &&
+    buf[4] === 0x2d
+  ) {
+    return { ext: "pdf", mime: "application/pdf" };
+  }
   // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
+    buf.length >= 8 &&
     buf[0] === 0x89 &&
     buf[1] === 0x50 &&
     buf[2] === 0x4e &&
@@ -178,6 +222,7 @@ function detectImageFormat(buf: Buffer): { ext: "png" | "jpg" | "gif" | "webp"; 
   }
   // GIF87a or GIF89a
   if (
+    buf.length >= 6 &&
     buf[0] === 0x47 &&
     buf[1] === 0x49 &&
     buf[2] === 0x46 &&
@@ -189,6 +234,7 @@ function detectImageFormat(buf: Buffer): { ext: "png" | "jpg" | "gif" | "webp"; 
   }
   // WEBP: RIFF....WEBP
   if (
+    buf.length >= 12 &&
     buf[0] === 0x52 &&
     buf[1] === 0x49 &&
     buf[2] === 0x46 &&
@@ -200,12 +246,43 @@ function detectImageFormat(buf: Buffer): { ext: "png" | "jpg" | "gif" | "webp"; 
   ) {
     return { ext: "webp", mime: "image/webp" };
   }
+  // AVIF / ISO BMFF ftypavif or ftypavis
+  if (
+    buf.length >= 12 &&
+    buf[4] === 0x66 &&
+    buf[5] === 0x74 &&
+    buf[6] === 0x79 &&
+    buf[7] === 0x70 &&
+    buf.subarray(8, 12).toString("ascii").startsWith("avi")
+  ) {
+    return { ext: "avif", mime: "image/avif" };
+  }
+  // TIFF: II*\0 or MM\0*
+  if (
+    (buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) ||
+    (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a)
+  ) {
+    return { ext: "tiff", mime: "image/tiff" };
+  }
+  // ICO: 00 00 01 00
+  if (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00) {
+    return { ext: "ico", mime: "image/x-icon" };
+  }
+  // BMP: BM
+  if (buf[0] === 0x42 && buf[1] === 0x4d) {
+    return { ext: "bmp", mime: "image/bmp" };
+  }
+  // SVG text signature
+  const headText = buf.subarray(0, Math.min(buf.length, 512)).toString("utf8").trimStart().toLowerCase();
+  if (headText.startsWith("<svg") || (headText.startsWith("<?xml") && headText.includes("<svg"))) {
+    return { ext: "svg", mime: "image/svg+xml" };
+  }
   return null;
 }
 
 function sanitizeDiagramUrl(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim().slice(0, 500);
+  const trimmed = raw.trim().slice(0, 2048);
   if (!trimmed) return undefined;
   if (trimmed.startsWith("/api/diagrams/") || /^https:\/\//i.test(trimmed)) {
     return trimmed;
@@ -460,6 +537,7 @@ function loadStore(): PortalStore {
           parsed.markingKeyHistory && typeof parsed.markingKeyHistory === "object"
             ? parsed.markingKeyHistory
             : {},
+        sentReports: Array.isArray(parsed.sentReports) ? parsed.sentReports : [],
       };
     }
   } catch {
@@ -482,6 +560,7 @@ function loadStore(): PortalStore {
       },
     ],
     markingKeyHistory: {},
+    sentReports: [],
   };
 }
 
@@ -647,7 +726,7 @@ const upload = multer({
 
 const diagramUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: { fileSize: 15 * 1024 * 1024 },
 });
 
 function getGeminiClient(): GoogleGenAI {
@@ -683,14 +762,14 @@ app.post("/api/upload-diagram", diagramUpload.single("file"), (req, res) => {
 
   const file = req.file;
   if (!file) {
-    res.status(400).json({ error: "Select a PNG, JPG, WEBP, or GIF diagram image." });
+    res.status(400).json({ error: "Select an image (JPG, PNG, WEBP, GIF, SVG, BMP) or PDF diagram." });
     return;
   }
 
   const detected = detectImageFormat(file.buffer);
   if (!detected) {
     res.status(400).json({
-      error: "Invalid image file. Upload a valid PNG, JPG, WEBP, or GIF diagram (SVG is not allowed).",
+      error: "Invalid diagram file. Upload a valid image (PNG, JPG, WEBP, GIF, BMP, SVG) or PDF.",
     });
     return;
   }
@@ -713,13 +792,13 @@ app.post("/api/upload-diagram", diagramUpload.single("file"), (req, res) => {
       filename: cleanName || filename,
     });
   } catch {
-    res.status(500).json({ error: "Failed to save diagram image." });
+    res.status(500).json({ error: "Failed to save diagram file." });
   }
 });
 
 app.get("/api/diagrams/:filename", (req, res) => {
   const rawName = String(req.params.filename || "");
-  if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$/.test(rawName)) {
+  if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif|bmp|svg|pdf|ico|tiff|avif)$/.test(rawName)) {
     res.status(400).json({ error: "Invalid diagram filename." });
     return;
   }
@@ -738,10 +817,25 @@ app.get("/api/diagrams/:filename", (req, res) => {
       ? "image/webp"
       : ext === ".gif"
       ? "image/gif"
+      : ext === ".bmp"
+      ? "image/bmp"
+      : ext === ".svg"
+      ? "image/svg+xml"
+      : ext === ".ico"
+      ? "image/x-icon"
+      : ext === ".tiff"
+      ? "image/tiff"
+      : ext === ".avif"
+      ? "image/avif"
+      : ext === ".pdf"
+      ? "application/pdf"
       : "image/jpeg";
 
   res.setHeader("Content-Type", mime);
   res.setHeader("X-Content-Type-Options", "nosniff");
+  if (ext === ".svg") {
+    res.setHeader("Content-Security-Policy", "sandbox");
+  }
   res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
   res.sendFile(targetPath);
 });
@@ -954,13 +1048,6 @@ app.post("/api/student/register", (req, res) => {
   portalStore.students.push(student);
   saveStore();
 
-  const now = new Date().toISOString();
-  student.isOnline = true;
-  student.lastLoginAt = now;
-  student.lastSeenAt = now;
-  student.updatedAt = now;
-  saveStore();
-
   const token = signSessionToken(student.uid, student.email, "student");
   res.json({ token, user: sanitizeStudent(student) });
 });
@@ -1006,6 +1093,13 @@ app.post("/api/student/login", (req, res) => {
     });
     return;
   }
+
+  const now = new Date().toISOString();
+  student.isOnline = true;
+  student.lastLoginAt = now;
+  student.lastSeenAt = now;
+  student.updatedAt = now;
+  saveStore();
 
   const token = signSessionToken(student.uid, student.email, "student");
   res.json({ token, user: sanitizeStudent(student) });
@@ -1096,7 +1190,7 @@ app.get("/api/portal/me", (req, res) => {
       user: {
         uid: verified.uid,
         email: verified.email,
-        displayName: verified.email,
+        displayName: "Academy Administrator",
         role: "admin",
         blocked: false,
         createdAt: new Date().toISOString(),
@@ -1150,11 +1244,16 @@ app.get("/api/portal/student/bootstrap", (req, res) => {
     .filter((a) => a.published)
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
+  const studentReports = portalStore.sentReports
+    .filter((r) => r.studentUid === authCtx.student.uid)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
   res.json({
     user: sanitizeStudent(authCtx.student),
     exams: publishedExams,
     attempts: studentAttempts,
     announcements: publishedAnnouncements,
+    sentReports: studentReports,
   });
 });
 
@@ -1408,11 +1507,16 @@ app.get("/api/portal/admin/bootstrap", (req, res) => {
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 
+  const sentReports = [...portalStore.sentReports].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+
   res.json({
     exams,
     attempts,
     announcements,
     students: portalStore.students.map(sanitizeStudent),
+    sentReports,
   });
 });
 
@@ -1638,6 +1742,55 @@ app.post("/api/portal/admin/seed-samples", (req, res) => {
   res.json({ count: samples.length });
 });
 
+app.post("/api/portal/admin/student-reports", (req, res) => {
+  const admin = requireAdminAuth(req, res);
+  if (!admin) return;
+
+  const body = req.body as Partial<StoredSentReport>;
+  if (!body.studentUid || typeof body.studentUid !== "string") {
+    res.status(400).json({ error: "studentUid is required." });
+    return;
+  }
+
+  const rawRows = Array.isArray(body.rows) ? body.rows : [];
+  const rows: StoredSentReportRow[] = rawRows.slice(0, 100).map((r, idx) => ({
+    sequenceLabel: String(r?.sequenceLabel || `Test ${idx + 1}`).slice(0, 40),
+    examTitle: String(r?.examTitle || `Test ${idx + 1}`).slice(0, 160),
+    category: String(r?.category || "Driving Theory").slice(0, 80),
+    dateLabel: String(r?.dateLabel || "").slice(0, 40),
+    score: Math.max(0, Number(r?.score) || 0),
+    totalMarks: Math.max(0, Number(r?.totalMarks) || 0),
+    percentage: Math.max(0, Math.min(100, Number(r?.percentage) || 0)),
+    passed: Boolean(r?.passed),
+  }));
+
+  const cleanNote = typeof body.note === "string" ? body.note.trim().slice(0, 1000) : "";
+  const report: StoredSentReport = {
+    id: `rep_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`,
+    studentUid: body.studentUid.slice(0, 128),
+    studentName: String(body.studentName || "Student").slice(0, 120),
+    studentEmail: String(body.studentEmail || "").slice(0, 200),
+    title: `Performance Report - ${String(body.studentName || "Student").slice(0, 120)}`.slice(0, 160),
+    ...(cleanNote ? { note: cleanNote } : {}),
+    totalObtained: Math.max(0, Number(body.totalObtained) || 0),
+    totalPossible: Math.max(0, Number(body.totalPossible) || 0),
+    overallPercentage: Math.max(0, Math.min(100, Number(body.overallPercentage) || 0)),
+    passedCount: Math.max(0, Number(body.passedCount) || 0),
+    testsCount: rows.length,
+    rows,
+    sentByUid: admin.uid,
+    sentByName:
+      typeof body.sentByName === "string" && body.sentByName.trim() && !body.sentByName.includes("@")
+        ? body.sentByName.trim().slice(0, 120)
+        : "Maranatha Academy Instructor",
+    createdAt: new Date().toISOString(),
+  };
+
+  portalStore.sentReports.unshift(report);
+  saveStore();
+  res.json({ report });
+});
+
 // ================= OCR & SHORT-ANSWER AI GRADING =================
 
 app.post("/api/extract-questions", upload.single("file"), async (req, res) => {
@@ -1666,6 +1819,19 @@ app.post("/api/extract-questions", upload.single("file"), async (req, res) => {
       const extractor = new WordExtractor();
       const doc = await extractor.extract(file.buffer);
       extractedRawText = (doc.getBody() || "").trim();
+    } else if (ext === ".txt" || mime.startsWith("text/plain")) {
+      extractedRawText = file.buffer.toString("utf8").trim();
+    } else if (ext === ".rtf" || mime.includes("rtf")) {
+      const rawRtf = file.buffer.toString("utf8");
+      extractedRawText = rawRtf
+        .replace(/\\par[d]?/g, "\n")
+        .replace(/\\line/g, "\n")
+        .replace(/\\tab/g, "\t")
+        .replace(/\{\\\*?[^{}]*\}/g, " ")
+        .replace(/\\[a-zA-Z]+-?\d* ?/g, "")
+        .replace(/[{}]/g, "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
     } else if (ext === ".pdf" || mime === "application/pdf") {
       try {
         const { PDFParse } = await import("pdf-parse");
@@ -1688,7 +1854,7 @@ app.post("/api/extract-questions", upload.single("file"), async (req, res) => {
       multimodalMime = mime || (ext === ".png" ? "image/png" : "image/jpeg");
     } else {
       res.status(400).json({
-        error: "Unsupported file format. Upload a PDF, Word (.docx/.doc), or image file.",
+        error: "Unsupported file format. Upload a PDF, Word (.docx/.doc), RTF, TXT, or image file.",
       });
       return;
     }

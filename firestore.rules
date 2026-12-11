@@ -36,12 +36,14 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedUser() && (
+      return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email.lower() == 'amogelangmanyatse283@gmail.com' ||
-        request.auth.token.email.lower() == 'manyatseamogelang3@gmail.com' ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
+        (isVerifiedUser() && (
+          request.auth.token.email.lower() == 'amogelangmanyatse283@gmail.com' ||
+          request.auth.token.email.lower() == 'manyatseamogelang3@gmail.com'
+        ))
       );
     }
 
@@ -55,7 +57,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'email', 'displayName', 'photoURL', 'phone', 'bio',
           'targetLicenceClass', 'role', 'blocked', 'notificationsEnabled',
-          'studyReminders', 'showExplanations', 'theme', 'createdAt', 'updatedAt'
+          'studyReminders', 'showExplanations', 'theme',
+          'isOnline', 'lastLoginAt', 'lastSeenAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
@@ -70,6 +73,9 @@ service cloud.firestore {
         && (!('studyReminders' in data) || data.studyReminders is bool)
         && (!('showExplanations' in data) || data.showExplanations is bool)
         && (!('theme' in data) || (data.theme is string && data.theme.size() <= 10 && (data.theme == 'dark' || data.theme == 'light')))
+        && (!('isOnline' in data) || data.isOnline is bool)
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
+        && (!('lastSeenAt' in data) || data.lastSeenAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -165,15 +171,48 @@ service cloud.firestore {
     }
 
     function isValidDiagram(data) {
-      return data.keys().hasAll(['dataUrl', 'filename', 'mimeType', 'createdBy', 'createdAt'])
-        && data.keys().hasOnly(['dataUrl', 'filename', 'mimeType', 'createdBy', 'createdAt'])
-        && data.dataUrl is string
-        && data.dataUrl.size() >= 30
-        && data.dataUrl.size() <= 450000
-        && data.dataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,[a-zA-Z0-9+/=]+$')
+      return data.keys().hasAll(['filename', 'mimeType', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'downloadUrl', 'storagePath', 'dataUrl', 'filename', 'mimeType',
+          'sizeBytes', 'createdBy', 'createdAt'
+        ])
+        && (
+          ('downloadUrl' in data && data.downloadUrl is string && data.downloadUrl.size() >= 10 && data.downloadUrl.size() <= 2048 && data.downloadUrl.matches('^https://.*')) ||
+          ('dataUrl' in data && data.dataUrl is string && data.dataUrl.size() >= 30 && data.dataUrl.size() <= 450000 && data.dataUrl.matches('^data:(image/(jpeg|jpg|png|webp|gif|svg\\+xml)|application/pdf);base64,[a-zA-Z0-9+/=]+$'))
+        )
+        && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500))
+        && (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0))
         && data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 180
-        && data.mimeType is string && data.mimeType.size() >= 5 && data.mimeType.size() <= 40
+        && data.mimeType is string && data.mimeType.size() >= 5 && data.mimeType.size() <= 80
         && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStudentReport(data) {
+      return data.keys().hasAll([
+          'studentUid', 'studentName', 'studentEmail', 'title',
+          'totalObtained', 'totalPossible', 'overallPercentage',
+          'passedCount', 'testsCount', 'rows', 'sentByUid', 'sentByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'studentUid', 'studentName', 'studentEmail', 'title', 'note',
+          'totalObtained', 'totalPossible', 'overallPercentage',
+          'passedCount', 'testsCount', 'rows', 'sentByUid', 'sentByName', 'createdAt'
+        ])
+        && isValidId(data.studentUid)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.studentEmail is string && data.studentEmail.size() >= 3 && data.studentEmail.size() <= 200
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && data.totalObtained is number && data.totalObtained >= 0
+        && data.totalPossible is number && data.totalPossible >= 0
+        && data.overallPercentage is number && data.overallPercentage >= 0 && data.overallPercentage <= 100
+        && data.passedCount is number && data.passedCount >= 0
+        && data.testsCount is number && data.testsCount >= 0
+        && data.rows is list && data.rows.size() <= 100
+        && (data.rows.size() == 0 || data.rows[0] is map)
+        && isValidId(data.sentByUid)
+        && data.sentByName is string && data.sentByName.size() >= 1 && data.sentByName.size() <= 120
         && data.createdAt is timestamp;
     }
 
@@ -194,24 +233,32 @@ service cloud.firestore {
         && incoming().email.lower() == request.auth.token.email.lower()
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
+        && (!('lastLoginAt' in incoming()) || incoming().lastLoginAt == request.time)
+        && (!('lastSeenAt' in incoming()) || incoming().lastSeenAt == request.time)
         && (incoming().role == 'student' || isAdmin())
         && (incoming().blocked == false || isAdmin());
       allow update: if isValidId(userId)
         && isStudentAccount()
         && isValidUser(incoming())
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && incoming().uid == userId
+        && (!('uid' in existing()) || !(existing().uid is string) || existing().uid.size() == 0 || incoming().uid == existing().uid)
+        && (
+          ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
+          ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+        )
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
           (
             isOwner(userId)
-            && incoming().role == existing().role
-            && incoming().blocked == existing().blocked
+            && (!('role' in existing()) ? incoming().role == 'student' : incoming().role == existing().role)
+            && (!('blocked' in existing()) ? incoming().blocked == false : incoming().blocked == existing().blocked)
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['lastLoginAt']) || incoming().lastLoginAt == request.time)
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['lastSeenAt']) || incoming().lastSeenAt == request.time)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'photoURL', 'phone', 'bio', 'targetLicenceClass',
+              'uid', 'role', 'blocked', 'displayName', 'photoURL', 'phone', 'bio', 'targetLicenceClass',
               'notificationsEnabled', 'studyReminders', 'showExplanations',
-              'theme', 'updatedAt'
+              'theme', 'isOnline', 'lastLoginAt', 'lastSeenAt', 'createdAt', 'updatedAt'
             ])
           )
         );
@@ -289,12 +336,25 @@ service cloud.firestore {
       allow get: if isValidId(diagramId) && isSignedIn();
       allow list: if isAdmin();
       allow create: if isValidId(diagramId)
-        && isAdmin()
+        && isSignedIn()
+        && isNotBlocked()
         && isValidDiagram(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(diagramId) && isAdmin();
+      allow delete: if isValidId(diagramId) && (isAdmin() || (isSignedIn() && existing().createdBy == request.auth.uid));
+    }
+
+    match /studentReports/{reportId} {
+      allow get: if isValidId(reportId) && (isAdmin() || (isSignedIn() && existing().studentUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.studentUid == request.auth.uid);
+      allow create: if isValidId(reportId)
+        && isAdmin()
+        && isValidStudentReport(incoming())
+        && incoming().sentByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(reportId) && isAdmin();
     }
   }
 }

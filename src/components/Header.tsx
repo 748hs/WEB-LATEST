@@ -72,7 +72,9 @@ export const Header: React.FC<HeaderProps> = ({
                     {user.displayName}
                   </span>
                   <span className="text-[11px] text-slate-500 dark:text-[#9cb4cb] max-w-[180px] truncate">
-                    {user.email.replace(/@learners\.maranatha\.local$/i, "")}
+                    {user.role === "admin"
+                      ? "Administrator"
+                      : user.email.replace(/@learners\.maranatha\.local$/i, "")}
                   </span>
                 </div>
                 <button

@@ -122,3 +122,33 @@ export interface ExtractedQuestionItem {
   text: string;
   options: string[];
 }
+
+export interface StudentReportRowItem {
+  sequenceLabel: string;
+  examTitle: string;
+  category: string;
+  dateLabel: string;
+  score: number;
+  totalMarks: number;
+  percentage: number;
+  passed: boolean;
+}
+
+export interface SentStudentReport {
+  id: string;
+  studentUid: string;
+  studentName: string;
+  studentEmail: string;
+  title: string;
+  note?: string;
+  totalObtained: number;
+  totalPossible: number;
+  overallPercentage: number;
+  passedCount: number;
+  testsCount: number;
+  rows: StudentReportRowItem[];
+  sentByUid: string;
+  sentByName: string;
+  createdAt: string;
+}
+

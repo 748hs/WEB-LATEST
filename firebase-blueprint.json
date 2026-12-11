@@ -284,9 +284,17 @@
     },
     "ExamDiagram": {
       "title": "ExamDiagram",
-      "description": "Compressed road sign or traffic diagram image stored permanently in Cloud Firestore for cross-device exam sync.",
+      "description": "Question diagram image or PDF stored in Firebase Storage with metadata in Cloud Firestore for cross-device exam sync.",
       "type": "object",
       "properties": {
+        "downloadUrl": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "storagePath": {
+          "type": "string",
+          "maxLength": 500
+        },
         "dataUrl": {
           "type": "string",
           "maxLength": 450000
@@ -297,7 +305,10 @@
         },
         "mimeType": {
           "type": "string",
-          "maxLength": 40
+          "maxLength": 80
+        },
+        "sizeBytes": {
+          "type": "number"
         },
         "createdBy": {
           "type": "string",
@@ -309,7 +320,84 @@
           "format": "date-time"
         }
       },
-      "required": ["dataUrl", "filename", "mimeType", "createdBy", "createdAt"]
+      "required": ["filename", "mimeType", "createdBy", "createdAt"]
+    },
+    "StudentReport": {
+      "title": "StudentReport",
+      "description": "Private performance report snapshot sent by an admin to a specific student inside the app.",
+      "type": "object",
+      "properties": {
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "studentEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "totalObtained": {
+          "type": "number"
+        },
+        "totalPossible": {
+          "type": "number"
+        },
+        "overallPercentage": {
+          "type": "number"
+        },
+        "passedCount": {
+          "type": "number"
+        },
+        "testsCount": {
+          "type": "number"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "sentByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sentByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "studentUid",
+        "studentName",
+        "studentEmail",
+        "title",
+        "totalObtained",
+        "totalPossible",
+        "overallPercentage",
+        "passedCount",
+        "testsCount",
+        "rows",
+        "sentByUid",
+        "sentByName",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -336,6 +424,10 @@
     "/diagrams/{diagramId}": {
       "schema": { "$ref": "#/entities/ExamDiagram" },
       "description": "Permanent cloud-stored question diagrams and road sign images."
+    },
+    "/studentReports/{reportId}": {
+      "schema": { "$ref": "#/entities/StudentReport" },
+      "description": "Private student PDF performance reports sent by admin to individual students."
     }
   }
 }

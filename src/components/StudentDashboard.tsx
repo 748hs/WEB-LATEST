@@ -25,6 +25,8 @@ import {
   Megaphone,
   Lock,
   RotateCcw,
+  Download,
+  FileText,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -43,12 +45,19 @@ import {
   updatePassword,
 } from "firebase/auth";
 import { auth } from "../firebase";
-import type { Announcement, Exam, ExamAttempt, UserProfile } from "../types";
+import type {
+  Announcement,
+  Exam,
+  ExamAttempt,
+  SentStudentReport,
+  UserProfile,
+} from "../types";
 import { updateUserProfile } from "../services/db";
 import {
   serverChangeStudentPassword,
   updateServerStudentProfile,
 } from "../services/portalApi";
+import { downloadPdfFromSentReport } from "../utils/studentReportPdf";
 
 type StudentTab =
   | "dashboard"
@@ -65,6 +74,7 @@ interface StudentDashboardProps {
   exams: Exam[];
   attempts: ExamAttempt[];
   announcements: Announcement[];
+  sentReports?: SentStudentReport[];
   isDark: boolean;
   isPhoneMode: boolean;
   serverToken?: string | null;
@@ -145,6 +155,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   exams,
   attempts,
   announcements,
+  sentReports = [],
   isDark,
   isPhoneMode,
   serverToken,
@@ -156,6 +167,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<StudentTab>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [reportNotice, setReportNotice] = useState<string | null>(null);
 
   // Profile & Settings Form State
   const [displayName, setDisplayName] = useState(user.displayName);
@@ -653,12 +665,68 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 </div>
               </section>
 
-              {announcements.length > 0 && (
-                <section className="p-5 rounded-2xl groar-card-surface space-y-3">
-                  <div className="flex items-center gap-2 font-display font-bold text-sm text-slate-900 dark:text-[#e9f3fb]">
-                    <Megaphone className="w-4 h-4 text-[#e2b000]" />
-                    Academy Notices
+              {sentReports.length > 0 && (
+                <section className="p-4 sm:p-5 rounded-2xl groar-card-surface border border-[#25afd2]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start sm:items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-[#25afd2]/15 text-[#25afd2] flex items-center justify-center shrink-0">
+                      <FileText className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm text-slate-900 dark:text-[#e9f3fb]">
+                        You have {sentReports.length} official performance{" "}
+                        {sentReports.length === 1 ? "report" : "reports"} from your instructor
+                      </div>
+                      <div className="text-xs text-slate-600 dark:text-[#9cb4cb]">
+                        Latest overall score: {sentReports[0].totalObtained}/
+                        {sentReports[0].totalPossible} ({sentReports[0].overallPercentage}%) · Sent{" "}
+                        {new Date(sentReports[0].createdAt).toLocaleDateString()}
+                      </div>
+                    </div>
                   </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const file = downloadPdfFromSentReport(sentReports[0]);
+                        setReportNotice(`Downloaded ${file}`);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#25afd2] text-[#020d20] hover:bg-[#3cc0e1] whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Latest PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("results")}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2] whitespace-nowrap"
+                    >
+                      View All
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              <section className="p-5 rounded-2xl groar-card-surface space-y-3">
+                <div className="flex items-center gap-2 font-display font-bold text-sm text-slate-900 dark:text-[#e9f3fb]">
+                  <Megaphone className="w-4 h-4 text-[#e2b000]" />
+                  Student Notice Board
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-100 dark:bg-[#091628] border border-amber-500/40 space-y-2">
+                  <div className="font-display text-xs sm:text-sm font-bold tracking-wide text-amber-800 dark:text-[#e2b000]">
+                    TRANSPORT BOTSWANA PASS MARK
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs sm:text-sm font-semibold">
+                    <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 dark:text-[#6de18b]">
+                      26 marks and above = PASS.
+                    </div>
+                    <div className="px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300">
+                      Below 26 marks = FAIL.
+                    </div>
+                  </div>
+                </div>
+
+                {announcements.length > 0 && (
                   <div className="space-y-2.5">
                     {announcements.slice(0, 3).map((ann) => (
                       <div
@@ -680,8 +748,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       </div>
                     ))}
                   </div>
-                </section>
-              )}
+                )}
+              </section>
 
               <section
                 className={`grid gap-5 ${
@@ -848,15 +916,119 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           )}
 
           {activeTab === "results" && (
-            <div className="space-y-5">
+            <div className="space-y-6">
               <div>
                 <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-[#e9f3fb]">
                   My Results
                 </h1>
                 <p className="text-sm text-slate-600 dark:text-[#9cb4cb] mt-1">
-                  Review your personal scores and the correct answers from your completed tests.
+                  Review your personal scores, download official reports sent by your instructor, and check the correct answers from your completed tests.
                 </p>
               </div>
+
+              {reportNotice && (
+                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-[#6de18b] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{reportNotice}</span>
+                  </div>
+                  <button type="button" onClick={() => setReportNotice(null)}>
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {sentReports.length > 0 && (
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-[#e9f3fb] flex items-center gap-2">
+                      <FileText className="w-4 h-4 text-[#25afd2]" />
+                      Official Reports Sent by Your Instructor ({sentReports.length})
+                    </h2>
+                  </div>
+
+                  <div className="space-y-3">
+                    {sentReports.map((rep) => (
+                      <div
+                        key={rep.id}
+                        className="p-5 rounded-2xl groar-card-surface space-y-4"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="space-y-1 min-w-0">
+                            <div className="text-xs font-mono text-[#25afd2]">
+                              Sent by {rep.sentByName} ·{" "}
+                              {new Date(rep.createdAt).toLocaleString("en-BW", {
+                                day: "numeric",
+                                month: "short",
+                                year: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </div>
+                            <div className="font-display font-bold text-base text-slate-900 dark:text-[#e9f3fb]">
+                              {rep.title}
+                            </div>
+                            {rep.note && (
+                              <p className="text-xs text-slate-600 dark:text-[#c7d8e8]">
+                                Instructor note: {rep.note}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+                            <div className="text-left sm:text-right">
+                              <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-[#9cb4cb]">
+                                Overall Score
+                              </div>
+                              <div className="font-mono text-xl font-extrabold tabular-nums text-slate-900 dark:text-[#e9f3fb]">
+                                {rep.totalObtained}/{rep.totalPossible}{" "}
+                                <span className="text-sm font-bold text-[#25afd2]">
+                                  ({rep.overallPercentage}%)
+                                </span>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const file = downloadPdfFromSentReport(rep);
+                                setReportNotice(`Downloaded ${file}`);
+                              }}
+                              className="min-h-[42px] sm:min-h-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#25afd2] text-[#020d20] hover:bg-[#3cc0e1] whitespace-nowrap shrink-0"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Download PDF
+                            </button>
+                          </div>
+                        </div>
+
+                        {rep.rows.length > 0 && (
+                          <div className="pt-3 border-t border-slate-200 dark:border-[#2c394a] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                            {rep.rows.map((r, rIdx) => (
+                              <div
+                                key={`${rep.id}-row-${rIdx}`}
+                                className="flex items-center justify-between gap-2 py-1.5 px-2.5 rounded-lg bg-slate-100/80 dark:bg-[#091628]"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-mono font-semibold text-[#25afd2]">
+                                    {r.sequenceLabel}
+                                  </span>{" "}
+                                  <span className="text-slate-700 dark:text-[#e9f3fb] truncate">
+                                    · {r.examTitle}
+                                  </span>
+                                </div>
+                                <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-[#e9f3fb] shrink-0">
+                                  {r.score}/{r.totalMarks} ({r.percentage}%)
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
 
               {attempts.length === 0 ? (
                 <div className="p-8 rounded-2xl groar-card-surface text-center text-sm text-slate-500 dark:text-[#9cb4cb]">
@@ -866,30 +1038,50 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 <div className="space-y-3">
                   {attempts.map((a) => {
                     const matchingExam = exams.find((e) => e.id === a.examId);
+                    const pct = Math.max(0, Math.min(100, a.percentage));
                     return (
-                      <div key={a.id} className="p-4 rounded-2xl groar-card-surface space-y-2.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
+                      <div key={a.id} className="p-4 rounded-2xl groar-card-surface space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
                             <div className="font-semibold text-sm text-slate-900 dark:text-[#e9f3fb]">
                               {a.examTitle}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-[#9cb4cb] font-mono">
-                              {new Date(a.createdAt).toLocaleDateString()}
+                            <div className="text-xs text-slate-500 dark:text-[#9cb4cb] font-mono mt-0.5">
+                              {new Date(a.createdAt).toLocaleDateString()} ·{" "}
+                              <span
+                                className={
+                                  a.passed
+                                    ? "text-emerald-700 dark:text-[#6de18b] font-semibold"
+                                    : "text-amber-700 dark:text-[#e2b000] font-semibold"
+                                }
+                              >
+                                {a.passed ? "Passed" : "Needs Practice"}
+                              </span>
                             </div>
                           </div>
-                          <span
-                            className={`font-mono text-sm font-bold ${
-                              a.passed
-                                ? "text-emerald-700 dark:text-[#6de18b]"
-                                : "text-red-600 dark:text-red-400"
-                            }`}
-                          >
-                            {a.percentage}%
-                          </span>
+                          <div className="text-right shrink-0">
+                            <div className="font-mono text-xl font-extrabold tabular-nums text-slate-900 dark:text-[#e9f3fb]">
+                              {a.score}/{a.totalMarks}
+                            </div>
+                            <div className="font-mono text-xs font-semibold tabular-nums text-[#25afd2]">
+                              {pct}%
+                            </div>
+                          </div>
                         </div>
+
+                        <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-[#091628] overflow-hidden">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${pct}%`,
+                              backgroundColor: a.passed ? "#10b981" : "#e2b000",
+                            }}
+                          />
+                        </div>
+
                         <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-[#2c394a] text-xs">
-                          <span className="text-slate-600 dark:text-[#9cb4cb]">
-                            {a.score} / {a.totalMarks} marks · {a.passed ? "Passed" : "Needs Practice"}
+                          <span className="text-slate-600 dark:text-[#9cb4cb] font-mono">
+                            Score: {a.score} out of {a.totalMarks}
                           </span>
                           <div className="flex items-center gap-3">
                             {matchingExam && (
@@ -906,7 +1098,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                               onClick={() => onViewAttempt(a)}
                               className="font-semibold text-[#25afd2]"
                             >
-                              Review
+                              View Results
                             </button>
                           </div>
                         </div>
@@ -917,13 +1109,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               ) : (
                 <div className="rounded-2xl groar-card-surface overflow-hidden">
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm min-w-[620px]">
+                    <table className="w-full text-left text-sm min-w-[660px]">
                       <thead className="bg-slate-100 dark:bg-[#091628] border-b border-slate-200 dark:border-[#2c394a] text-xs text-slate-600 dark:text-[#9cb4cb]">
                         <tr>
                           <th className="px-5 py-3.5 font-semibold">Practice Test</th>
                           <th className="px-5 py-3.5 font-semibold">Date</th>
-                          <th className="px-5 py-3.5 font-semibold text-right">Marks</th>
-                          <th className="px-5 py-3.5 font-semibold text-right">Score</th>
+                          <th className="px-5 py-3.5 font-semibold text-right">Marks Obtained</th>
+                          <th className="px-5 py-3.5 font-semibold text-right">Progress</th>
                           <th className="px-5 py-3.5 font-semibold">Outcome</th>
                           <th className="px-5 py-3.5 font-semibold text-right">Action</th>
                         </tr>
@@ -931,6 +1123,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       <tbody className="divide-y divide-slate-200 dark:divide-[#2c394a]">
                         {attempts.map((a) => {
                           const matchingExam = exams.find((e) => e.id === a.examId);
+                          const pct = Math.max(0, Math.min(100, a.percentage));
                           return (
                             <tr
                               key={a.id}
@@ -942,18 +1135,31 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                               <td className="px-5 py-3.5 font-mono text-xs text-slate-500 dark:text-[#9cb4cb]">
                                 {new Date(a.createdAt).toLocaleDateString()}
                               </td>
-                              <td className="px-5 py-3.5 font-mono text-right tabular-nums text-slate-700 dark:text-[#e9f3fb]">
-                                {a.score} / {a.totalMarks}
+                              <td className="px-5 py-3.5 font-mono text-base font-extrabold text-right tabular-nums text-slate-900 dark:text-[#e9f3fb]">
+                                {a.score}/{a.totalMarks}
                               </td>
-                              <td className="px-5 py-3.5 font-mono font-bold text-right tabular-nums text-slate-900 dark:text-[#e9f3fb]">
-                                {a.percentage}%
+                              <td className="px-5 py-3.5 text-right">
+                                <div className="inline-flex items-center justify-end gap-2.5">
+                                  <div className="w-20 h-2 rounded-full bg-slate-200 dark:bg-[#091628] overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full"
+                                      style={{
+                                        width: `${pct}%`,
+                                        backgroundColor: a.passed ? "#10b981" : "#e2b000",
+                                      }}
+                                    />
+                                  </div>
+                                  <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-[#e9f3fb] w-10 text-right">
+                                    {pct}%
+                                  </span>
+                                </div>
                               </td>
                               <td className="px-5 py-3.5 text-xs font-semibold">
                                 <span
                                   className={
                                     a.passed
                                       ? "text-emerald-700 dark:text-[#6de18b]"
-                                      : "text-red-600 dark:text-red-400"
+                                      : "text-amber-700 dark:text-[#e2b000]"
                                   }
                                 >
                                   {a.passed ? "Passed" : "Needs Practice"}
@@ -964,7 +1170,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => onViewAttempt(a)}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2]"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#132741] text-[#e9f3fb] border border-[#2c394a] hover:border-[#25afd2] whitespace-nowrap"
                                   >
                                     <Eye className="w-3.5 h-3.5 text-[#25afd2]" />
                                     Review
@@ -973,7 +1179,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => onStartExam(matchingExam)}
-                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#25afd2] text-[#020d20] hover:bg-[#3cc0e1]"
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#25afd2] text-[#020d20] hover:bg-[#3cc0e1] whitespace-nowrap"
                                     >
                                       <RotateCcw className="w-3.5 h-3.5" />
                                       Retake

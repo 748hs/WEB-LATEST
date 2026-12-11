@@ -1,5 +1,5 @@
 import { jsPDF } from "jspdf";
-import type { ExamAttempt, UserProfile } from "../types";
+import type { ExamAttempt, SentStudentReport, UserProfile } from "../types";
 import { formatLastLoginDetails, formatLastSeenLabel } from "./studentPresence";
 
 export interface StudentReportRow {
@@ -370,6 +370,40 @@ export function downloadStudentReportPdf(
   const filename = `Maranatha_Report_${sanitizeFileSlug(student.displayName)}.pdf`;
   doc.save(filename);
   return { filename, report };
+}
+
+export function downloadPdfFromSentReport(sent: SentStudentReport): string {
+  const pseudoStudent: UserProfile = {
+    uid: sent.studentUid,
+    email: sent.studentEmail,
+    displayName: sent.studentName,
+    role: "student",
+    blocked: false,
+    createdAt: sent.createdAt,
+    updatedAt: sent.createdAt,
+  };
+  const report: StudentPerformanceReport = {
+    student: pseudoStudent,
+    cleanIdentifier: formatCleanIdentifier(sent.studentEmail),
+    rows: sent.rows,
+    totalObtained: sent.totalObtained,
+    totalPossible: sent.totalPossible,
+    overallPercentage: sent.overallPercentage,
+    passedCount: sent.passedCount,
+    activityStatus: "Official Report",
+    lastLoginLabel: `Issued by ${sent.sentByName}`,
+    generatedAtLabel: new Date(sent.createdAt).toLocaleString("en-BW", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+  };
+  const doc = createStudentsPerformancePdf([report]);
+  const filename = `Maranatha_Report_${sanitizeFileSlug(sent.studentName)}.pdf`;
+  doc.save(filename);
+  return filename;
 }
 
 export function downloadAllStudentsReportPdf(

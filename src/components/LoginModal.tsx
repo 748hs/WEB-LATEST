@@ -556,7 +556,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="student@example.com or username"
+                    placeholder="Enter your email or username"
                     className="w-full px-3 py-2.5 rounded-xl text-sm bg-slate-50 dark:bg-[#091628] border border-slate-300 dark:border-[#2c394a] text-slate-900 dark:text-[#e9f3fb]"
                   />
                 </div>
@@ -668,7 +668,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   autoComplete="username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="student@example.com or kabo2026"
+                  placeholder="Enter your email or username"
                   className="w-full px-3 py-2.5 rounded-xl text-sm bg-slate-50 dark:bg-[#091628] border border-slate-300 dark:border-[#2c394a] text-slate-900 dark:text-[#e9f3fb]"
                 />
               </div>
@@ -743,7 +743,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   Continue with Google (Cloud Sync)
                 </button>
                 <p className="text-[11px] text-center text-slate-500 dark:text-[#9cb4cb]">
-                  Recommended: Sign in with <span className="font-mono">manyatseamogelang3@gmail.com</span> or <span className="font-mono">amogelangmanyatse283@gmail.com</span> so all exams, diagrams &amp; results sync permanently across every device.
+                  Sign in with your authorised administrator Google account so all exams, diagrams &amp; results sync permanently across every device.
                 </p>
 
                 <div className="relative flex items-center py-0.5">
@@ -759,7 +759,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-[#e2b000] space-y-1 leading-relaxed">
                       <div className="font-semibold">Password Fallback (Session Only)</div>
                       <p>
-                        Enter your admin username/email (such as <span className="font-mono">manyatseamogelang3</span>) and password below, or use Google Sign-In above for permanent cloud storage.
+                        Enter your administrator email or username and password below, or use Google Sign-In above for permanent cloud storage.
                       </p>
                     </div>
                   ) : (
@@ -780,7 +780,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     autoComplete="off"
                     value={adminEmail}
                     onChange={(e) => setAdminEmail(e.target.value)}
-                    placeholder="manyatseamogelang3 or manyatseamogelang3@gmail.com"
+                    placeholder="Enter admin email or username"
                     className="w-full px-3 py-2.5 rounded-xl text-sm bg-slate-50 dark:bg-[#091628] border border-slate-300 dark:border-[#2c394a] text-slate-900 dark:text-[#e9f3fb]"
                   />
                 </div>

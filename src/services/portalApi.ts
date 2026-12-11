@@ -4,6 +4,8 @@ import type {
   ExamAttempt,
   ExamQuestion,
   MarkingKeyAuditEntry,
+  SentStudentReport,
+  StudentReportRowItem,
   UserProfile,
 } from "../types";
 
@@ -92,6 +94,7 @@ export async function fetchStudentBootstrap(token: string): Promise<{
   exams: Exam[];
   attempts: ExamAttempt[];
   announcements: Announcement[];
+  sentReports?: SentStudentReport[];
 }> {
   return apiRequest("/api/portal/student/bootstrap", { token });
 }
@@ -129,6 +132,7 @@ export async function fetchAdminBootstrap(token: string): Promise<{
   attempts: ExamAttempt[];
   announcements: Announcement[];
   students: UserProfile[];
+  sentReports?: SentStudentReport[];
 }> {
   return apiRequest("/api/portal/admin/bootstrap", { token });
 }
@@ -257,6 +261,32 @@ export async function seedServerSampleExams(token: string): Promise<number> {
     token,
   });
   return res.count;
+}
+
+export async function sendServerStudentReport(
+  token: string,
+  payload: {
+    studentUid: string;
+    studentName: string;
+    studentEmail: string;
+    rows: StudentReportRowItem[];
+    totalObtained: number;
+    totalPossible: number;
+    overallPercentage: number;
+    passedCount: number;
+    sentByName: string;
+    note?: string;
+  }
+): Promise<SentStudentReport> {
+  const res = await apiRequest<{ report: SentStudentReport }>(
+    "/api/portal/admin/student-reports",
+    {
+      method: "POST",
+      token,
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.report;
 }
 
 export async function uploadDiagramFile(
